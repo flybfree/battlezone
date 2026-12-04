@@ -42,14 +42,48 @@ function makeCtx(canvas) {
   return ctx;
 }
 
+/* A canvas double that models layout honestly: the CSS box drives
+ * clientWidth/getBoundingClientRect, and writing canvas.style.width moves the
+ * box the way a browser would. Without that, a renderer that pins the element
+ * to its first measured size - the bug that left the game in a 300x150 corner
+ * - reads back as correct. */
 function makeCanvas(props) {
-  const c = Object.assign({
-    width: 300, height: 150, style: {},
-    clientWidth: 1280, clientHeight: 720,
+  props = props || {};
+  const box = {
+    width: props.cssWidth != null ? props.cssWidth : 1280,
+    height: props.cssHeight != null ? props.cssHeight : 720
+  };
+  let pinnedW = null, pinnedH = null;
+
+  const c = {
+    width: 300, height: 150,
     addEventListener() {}, removeEventListener() {},
-    requestPointerLock() {},
-    getBoundingClientRect() { return { left: 0, top: 0, width: 1280, height: 720 }; }
-  }, props || {});
+    requestPointerLock() {}
+  };
+  for (const [key, value] of Object.entries(props)) {
+    if (key !== 'cssWidth' && key !== 'cssHeight') c[key] = value;
+  }
+
+  c.style = {};
+  Object.defineProperty(c.style, 'width', {
+    enumerable: true,
+    get() { return pinnedW; },
+    set(v) { pinnedW = v; box.width = parseFloat(v) || box.width; }
+  });
+  Object.defineProperty(c.style, 'height', {
+    enumerable: true,
+    get() { return pinnedH; },
+    set(v) { pinnedH = v; box.height = parseFloat(v) || box.height; }
+  });
+  Object.defineProperty(c, 'clientWidth', { enumerable: true, get: () => box.width });
+  Object.defineProperty(c, 'clientHeight', { enumerable: true, get: () => box.height });
+  c.getBoundingClientRect = () => ({ left: 0, top: 0, width: box.width, height: box.height });
+  /* The window changed size. A pinned element keeps its box; a CSS-sized one
+   * follows the viewport. */
+  c.resizeWindow = (w, h) => {
+    if (pinnedW == null) box.width = w;
+    if (pinnedH == null) box.height = h;
+  };
   c.getContext = function () { return (c._ctx = c._ctx || makeCtx(c)); };
   return c;
 }
@@ -303,18 +337,51 @@ describe('canvas pipeline', () => {
     }
   });
 
-  it('resizes with the window and keeps the aspect ratio', async () => {
+  it('fills the window and follows it when it changes size', async () => {
     const { game, env } = await bootGame();
     const canvas = env.elements.stage;
+    const r = game.renderer;
+
+    /* The whole point: the drawing buffer covers the window, not the 300x150
+     * intrinsic size a bare <canvas> would fall back to. */
     eq(canvas.width, 1280 * 2, 'device pixels at dpr 2');
-    eq(canvas.style.width, '1280px', 'css size');
-    canvas.clientWidth = 800;
-    canvas.clientHeight = 450;
+    eq(canvas.height, 720 * 2, 'device pixels at dpr 2');
+    eq(r.width, canvas.width, 'renderer agrees with the canvas');
+    eq(r.height, canvas.height, 'renderer agrees with the canvas');
+
+    /* The CSS owns the box. If the renderer ever writes style.width again it
+     * pins the element to this first measurement and the game stops tracking
+     * the window - which is exactly how it ended up in the top-left corner. */
+    eq(canvas.style.width, null, 'renderer leaves the css width alone');
+    eq(canvas.style.height, null, 'renderer leaves the css height alone');
+
+    const aspect = canvas.width / canvas.height;
+    canvas.resizeWindow(1920, 1080);
     game.resize();
-    eq(canvas.width, 1600);
-    eq(canvas.height, 900);
+    ok(canvas.width > 2560, `grows with the window (${canvas.width})`);
+    ok(Math.abs(canvas.width / canvas.height - aspect) < 0.02, 'no squashing');
+    eq(r.width, canvas.width, 'projection uses the new size');
+
+    canvas.resizeWindow(800, 450);
+    game.resize();
+    eq(canvas.width, 1600, 'shrinks with the window');
+    eq(canvas.height, 900, 'shrinks with the window');
+
     pump(game, env, 0.2);
     assertClean(canvas.getContext(), 'after resize');
+  });
+
+  it('caps the drawing buffer on a very large window', async () => {
+    const { game, env } = await bootGame();
+    const canvas = env.elements.stage;
+    canvas.resizeWindow(3840, 2160); /* 4K at dpr 2 would be 33 M pixels */
+    game.resize();
+    ok(canvas.width * canvas.height <= 4.3e6,
+      `buffer is bounded (${canvas.width}x${canvas.height})`);
+    ok(canvas.width >= 1280, `still sharp enough (${canvas.width})`);
+    ok(Math.abs(canvas.width / canvas.height - 16 / 9) < 0.02, 'aspect preserved');
+    pump(game, env, 0.1);
+    assertClean(canvas.getContext(), 'after a 4K resize');
   });
 
   it('renders every overlay screen without bad geometry', async () => {

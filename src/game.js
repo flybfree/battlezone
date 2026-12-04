@@ -179,8 +179,17 @@
 
   Game.prototype.resize = function () {
     if (!this.canvas) return;
-    var w = this.canvas.clientWidth || (root.innerWidth || 800);
-    var h = this.canvas.clientHeight || (root.innerHeight || 600);
+    /* Measure the CSS box, not the drawing buffer: the renderer writes the
+     * buffer, and reading back anything it set would feed the last size in
+     * as the next one. Fall back to the window when the element has no box
+     * yet (detached, or a test double without layout). */
+    var w = 0, h = 0;
+    if (this.canvas.getBoundingClientRect) {
+      var box = this.canvas.getBoundingClientRect();
+      w = box.width; h = box.height;
+    }
+    if (!w || !h) { w = this.canvas.clientWidth; h = this.canvas.clientHeight; }
+    if (!w || !h) { w = root.innerWidth || 800; h = root.innerHeight || 600; }
     this.renderer.resize(w, h, this.options.resolution);
   };
 

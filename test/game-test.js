@@ -720,6 +720,19 @@ describe('packaging', () => {
     ok(html.indexOf('http://') < 0 && html.indexOf('https://') < 0, 'no remote assets');
   });
 
+  it('the page gives the canvas an explicit CSS box', async () => {
+    const html = await Deno.readTextFile(new URL('../index.html', import.meta.url));
+    const rule = /#stage\s*\{[^}]*\}/.exec(html);
+    ok(rule, 'a #stage rule exists');
+    /* A canvas is a replaced element, so `position: fixed; inset: 0` does not
+     * stretch it the way it stretches a div: without a stated width and height
+     * it keeps the intrinsic size of its attributes and sits in the top-left
+     * corner of the window. The renderer only sets the drawing buffer, so the
+     * CSS is the one thing that can make the game fill the screen. */
+    ok(/width:\s*100%/.test(rule[0]), '#stage must state its css width');
+    ok(/height:\s*100%/.test(rule[0]), '#stage must state its css height');
+  });
+
   it('no module reaches for a browser global it was not handed', async () => {
     const source = await readAll();
     /* Everything must come from the root object the IIFE is given. */

@@ -117,6 +117,15 @@ pyramid are dropped before they ever reach the canvas — without that, a terrai
 cell off to the side gets clipped to the near plane and submitted as a path a
 million pixels wide.
 
+Sizing is split in two, which is worth knowing if you move the canvas
+yourself: the CSS owns the element's box and the script only ever sets the
+drawing buffer. A `<canvas>` is a replaced element, so `position: fixed;
+inset: 0` does not stretch it the way it stretches a div — `#stage` states
+`width: 100%; height: 100%` explicitly, and `Game.resize()` measures that box
+with `getBoundingClientRect()`. Have the script write `canvas.style.width`
+instead and the element is pinned to whatever it measured on the first call,
+which is how the game once ended up as a 300x150 patch in the top-left corner.
+
 ## Looking under the hood
 
 There is no display in the box this was built on, so `tools/preview.js` renders
@@ -133,7 +142,7 @@ From the browser console, `window.game` is the live `Game` instance:
 
 ## Tests
 
-138 tests, no framework, run with the Deno binary in `.tools/`:
+140 tests, no framework, run with the Deno binary in `.tools/`:
 
 ```
 .tools/deno run --allow-read --allow-run test/run-all.js
@@ -156,8 +165,11 @@ From the browser console, `window.game` is the live `Game` instance:
 The knobs worth turning are at the top of each module: `MAX_FORWARD`,
 `SHELL_MAX` and `FOV` in `player.js`; `SPECS` in `weapons.js`; `wavePlan()` and
 `difficulty()` in `entities.js`; `DRAW_DISTANCES` and `EXTRA_LIFE_EVERY` in
-`game.js`; `glowRadius` and `INTENSITY_STEPS` in `renderer.js`.
+`game.js`; `glowRadius`, `INTENSITY_STEPS` and `MAX_PIXELS` in `renderer.js`.
 
 If the frame rate is short, drop view distance to `NEAR` and resolution to
 `ECONOMY` in the options menu, or turn persistence off — it costs a full-screen
-composite every frame.
+composite every frame. `MAX_PIXELS` is the ceiling on the drawing buffer: past
+about four megapixels the buffer is scaled back to keep the bloom and
+persistence layers affordable, so a 4K window renders at a reduced internal
+resolution rather than at a crawl.

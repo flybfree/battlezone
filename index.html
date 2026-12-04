@@ -19,8 +19,13 @@
     color: var(--phosphor);
     -webkit-font-smoothing: antialiased;
   }
+  /* A canvas is a replaced element, so `inset: 0` alone does NOT stretch it
+     the way it stretches a div - it would fall back to the intrinsic size of
+     the width/height attributes and sit in the top-left corner. The CSS box
+     has to be stated explicitly; the script only ever sets the backing store. */
   #stage {
     position: fixed; inset: 0;
+    width: 100%; height: 100%;
     display: block;
     background: #000;
     cursor: crosshair;

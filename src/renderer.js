@@ -22,6 +22,9 @@
   var BANDS = 64;
   var INTENSITY_STEPS = 6;
   var MAX_COORDS = 1 << 17;
+  /* Ceiling on the drawing buffer, in pixels: the beam, bloom and persistence
+   * layers are all full size, so the budget is per frame, not per canvas. */
+  var MAX_PIXELS = 4.2e6;
 
   /* Logical colour slots. Palettes decide what each slot looks like. */
   var COLOR = {
@@ -142,11 +145,27 @@
     return this.paletteName;
   };
 
+  /**
+   * Set the drawing buffer size. `cssW`/`cssH` are the canvas's CSS box in
+   * device-independent pixels; the CSS owns that box (see #stage in
+   * index.html), so this only ever touches the backing store. Writing
+   * canvas.style here would pin the element to whatever size it measured on
+   * the first call and the game would stop following the window.
+   */
   Renderer.prototype.resize = function (cssW, cssH, scale) {
     if (scale != null) this.scale = scale;
     var dpr = Math.min(root.devicePixelRatio || 1, 2);
     var w = Math.max(1, Math.round(cssW * dpr * this.scale));
     var h = Math.max(1, Math.round(cssH * dpr * this.scale));
+    /* Three full-size offscreen canvases plus a blurred bloom copy: a 4K
+     * window at dpr 2 would be 25 M pixels a frame, so trade resolution for
+     * frame rate past a certain area. */
+    var pixels = w * h;
+    if (pixels > MAX_PIXELS) {
+      var shrink = Math.sqrt(MAX_PIXELS / pixels);
+      w = Math.max(1, Math.floor(w * shrink));
+      h = Math.max(1, Math.floor(h * shrink));
+    }
     if (w === this.width && h === this.height) return;
     this.width = w;
     this.height = h;
@@ -154,8 +173,6 @@
     if (this.headless) return;
     this.canvas.width = w;
     this.canvas.height = h;
-    this.canvas.style.width = cssW + 'px';
-    this.canvas.style.height = cssH + 'px';
     this.beam.width = w;
     this.beam.height = h;
     this.glow.width = w;
