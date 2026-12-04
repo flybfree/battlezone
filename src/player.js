@@ -113,7 +113,7 @@
       if (turn !== 0) this.yaw = util.wrapAngle(this.yaw - turn * TURN_RATE * 1.8 * dt);
     } else {
       this.throttle = (fwd ? 1 : 0) - (back ? 1 : 0);
-      var steer = (left ? 1 : 0) - (right ? 1 : 0);
+      var steer = (right ? 1 : 0) - (left ? 1 : 0);
       /* Pivot in place, but turn slower at speed, like a real tracked vehicle. */
       var speedFactor = 1 - util.clamp(Math.abs(this.speed) / MAX_FORWARD, 0, 1) * 0.45;
       if (steer !== 0) {
@@ -131,12 +131,14 @@
     var slope = terrain ? terrain.slopeAhead(this.x, this.z, this.yaw, 6) : 0;
     var target;
 
-    if (this.throttle > 0 || this.throttle < 0) {
-      target = this.throttle > 0 ? this.throttle * MAX_FORWARD
-        : this.throttle * MAX_REVERSE;
-      /* Climbs cost speed; descents add it. */
-      if (slope > 0) target -= slope * 34 * (this.throttle > 0 ? 1 : 0.35);
-      else target -= slope * 12;
+    if (this.throttle !== 0) {
+      var forward = this.throttle > 0;
+      var travelSlope = forward ? slope : -slope;
+      var targetSpeed = Math.abs(this.throttle) * (forward ? MAX_FORWARD : MAX_REVERSE);
+      /* Measure the grade along the commanded travel direction. Uphill drag
+       * can stall the tank at zero speed. */
+      targetSpeed -= travelSlope * (travelSlope > 0 ? (forward ? 34 : 34 * 0.35) : 12);
+      target = Math.max(0, targetSpeed) * Math.sign(this.throttle);
       /* Too steep to climb: the tracks spin and the tank stalls. */
       if (this.throttle > 0 && slope > 0.62 && Math.abs(this.speed) < 3) target = 0;
     } else {
@@ -185,12 +187,12 @@
 
     /* --- turret --- */
     var traverse = input.axis('turretLeft', 'turretRight');
-    var mouse = input.mouseAim();
+    var mouse = input.consumeMouseAim();
     if (traverse !== 0) {
       this.turretYaw = util.wrapAngle(this.turretYaw + traverse * TURRET_RATE * dt);
     }
     if (mouse) {
-      this.turretYaw = util.wrapAngle(this.turretYaw - mouse.dx * 1.35);
+      this.turretYaw = util.wrapAngle(this.turretYaw + mouse.dx * 1.35);
       this.barrelPitch = util.clamp(this.barrelPitch - mouse.dy * 1.1, PITCH_MIN, PITCH_MAX);
     }
     var elev = input.axis('aimDown', 'aimUp');
@@ -216,15 +218,15 @@
     /* --- firing --- */
     var fired = false, launched = false;
     if (input.isDown('fire') && this.cannonCooldown <= 0 && this.shells > 0) {
-      this.fireCannon(world);
-      fired = true;
+      fired = this.fireCannon(world);
     }
-    if (input.pressed('missile') && this.missileCooldown <= 0 && this.missiles > 0) {
-      this.fireMissile(world);
-      launched = true;
+    if (input.pressed('missile')) {
+      if (this.missileCooldown <= 0 && this.missiles > 0) launched = this.fireMissile(world);
+      world.missileNotice = 1.2;
     }
     if ((fired || launched) && world.audio) {
-      world.audio.play(fired ? 'fire' : 'missile');
+      if (fired) world.audio.play('fire');
+      if (launched) world.audio.play('missile');
     }
 
     /* --- camera --- */
@@ -262,9 +264,11 @@
 
   Player.prototype.fireCannon = function (world) {
     var m = this.muzzlePoint();
-    world.weapons.fireShell(world, {
+    var shell = world.weapons.fireShell(world, {
       x: m.x, y: m.y, z: m.z, yaw: m.yaw, pitch: m.pitch, hostile: false, owner: this
     });
+    if (!shell) return false;
+    if (world.weaponStats) world.weaponStats.shell.fired++;
     if (world.effects) world.effects.muzzle(m.x, m.y, m.z, m.yaw, m.pitch, BZ.Renderer.COLOR.SHELL);
     this.shells--;
     this.cannonCooldown = CANNON_COOLDOWN;
@@ -274,14 +278,24 @@
     return true;
   };
 
-  Player.prototype.fireMissile = function (world) {
+  Player.prototype.missileLaunchPoint = function () {
     var m = this.muzzlePoint();
     /* Missiles leave from the side of the turret so they do not cross the barrel. */
     var side = util.dirFromYawPitch(m.yaw + Math.PI / 2, 0);
-    world.weapons.fireMissile(world, {
-      x: this.x + side.x * 3.2, y: this.y + 2.6, z: this.z + side.z * 3.2,
+    return {
+      x: m.x + side.x * 2, y: m.y + 0.3, z: m.z + side.z * 2,
       yaw: m.yaw, pitch: Math.max(0.06, m.pitch), hostile: false, owner: this
-    });
+    };
+  };
+
+  Player.prototype.fireMissile = function (world) {
+    var missile = world.weapons.fireMissile(world, this.missileLaunchPoint());
+    if (!missile) return false;
+    if (world.weaponStats) world.weaponStats.missile.fired++;
+    if (world.effects) {
+      world.effects.muzzle(missile.x, missile.y, missile.z, missile.aimYaw, missile.aimPitch,
+        BZ.Renderer.COLOR.MISSILE);
+    }
     this.missiles--;
     this.missileCooldown = MISSILE_COOLDOWN;
     if (world.renderer) world.renderer.shake(1.1);

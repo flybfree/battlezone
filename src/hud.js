@@ -3,8 +3,7 @@
  * Everything is drawn with the same vector beam as the world: the cabinet had
  * no character generator, so even the text was a stroke font.
  *
- * Layout is expressed in "units" where the screen is 240 units tall, so the
- * HUD keeps the cabinet's proportions at any resolution.
+ * Layout uses a 240-unit reference height and scales down in narrow windows.
  */
 (function (root) {
   'use strict';
@@ -44,11 +43,11 @@
   /* Layout helpers ------------------------------------------------------- */
 
   function U(renderer) {
-    return renderer.height / 240;
+    return Math.min(renderer.height, renderer.width) / 240;
   }
 
   function text(renderer, str, x, y, size, align, intensity, color) {
-    renderer.pushHudText(str, x, y, size, align, {
+    renderer.pushHudText(str, x, y, size / BZ.font.height(1), align, {
       color: color != null ? color : COLOR.HUD,
       intensity: intensity != null ? intensity : 1
     });
@@ -176,7 +175,10 @@
 
     text(renderer, 'SCORE', pad, pad, size * 0.62, -1, 0.6);
     text(renderer, padString(g.score, 6), pad, pad + 9 * u, size, -1, 1);
-    text(renderer, 'HI ' + padString(g.highScore, 6), pad, pad + 20 * u, size * 0.72, -1, 0.65);
+    if (!g.objective) {
+      text(renderer, 'HI ' + padString(g.dailyDay ? g.dailyBest : g.highScore, 6),
+        pad, pad + 20 * u, size * 0.72, -1, 0.65);
+    }
 
     /* lives */
     var lives = Math.max(0, g.lives);
@@ -187,7 +189,9 @@
       text(renderer, 'X' + lives, renderer.width - pad, pad + 18 * u, size * 0.7, 1, 0.8);
     }
 
-    text(renderer, 'WAVE ' + g.wave, renderer.width - pad, pad + 30 * u, size * 0.72, 1, 0.8);
+    if (!g.objective) {
+      text(renderer, 'WAVE ' + g.wave, renderer.width - pad, pad + 30 * u, size * 0.72, 1, 0.8);
+    }
 
     /* ammo, bottom left */
     var ay = renderer.height - pad - 22 * u;
@@ -250,9 +254,11 @@
         yy, 0.4, col);
     }
     /* Range/lead bracket that tightens as the locked target closes. */
-    if (world.lockedTarget && world.lockedTarget.screen) {
-      var sc = world.lockedTarget.screen;
-      var sz = util.clamp(26 * u * (1 - util.clamp(sc.depth / 500, 0, 0.8)), 7 * u, 26 * u);
+    var target = world.lockedTarget;
+    var sc = this.lockProjection || (this.lockProjection = {});
+    if (target) renderer.project(target.x, target.y + target.hitHeight, target.z, sc);
+    if (target && sc.visible) {
+      var sz = util.clamp(26 * u * (1 - util.clamp(sc.z / 500, 0, 0.8)), 7 * u, 26 * u);
       var c2 = COLOR.MISSILE;
       line(renderer, sc.x - sz, sc.y - sz * 0.6, sc.x - sz, sc.y - sz, 1, c2);
       line(renderer, sc.x - sz, sc.y - sz, sc.x - sz * 0.6, sc.y - sz, 1, c2);
@@ -262,6 +268,20 @@
       line(renderer, sc.x - sz, sc.y + sz, sc.x - sz * 0.6, sc.y + sz, 1, c2);
       line(renderer, sc.x + sz * 0.6, sc.y + sz, sc.x + sz, sc.y + sz, 1, c2);
       line(renderer, sc.x + sz, sc.y + sz, sc.x + sz, sc.y + sz * 0.6, 1, c2);
+    }
+    if (world.hitMarker > 0) {
+      for (var dx = -1; dx <= 1; dx += 2) {
+        for (var dy = -1; dy <= 1; dy += 2) {
+          line(renderer, cx + dx * 5 * u, cy + dy * 5 * u,
+            cx + dx * 9 * u, cy + dy * 9 * u, 1, COLOR.SHELL);
+        }
+      }
+    }
+    if (target || world.missileNotice > 0) {
+      var status = player.missiles === 0 ? 'MISSILES EMPTY' : player.missileCooldown > 0 ?
+        'MISSILE COOLDOWN ' + player.missileCooldown.toFixed(1) + 'S' :
+        target ? 'MISSILE LOCK' : 'MISSILE READY';
+      text(renderer, status, cx, cy + 46 * u, 5.5 * u, 0, 1, COLOR.MISSILE);
     }
     if (player.periscope) {
       /* Periscope reticle: mil marks. */
@@ -348,6 +368,28 @@
     poly(renderer, [x, y, x + w, y, x + w, y + h, x, y + h], intensity != null ? intensity : 0.5);
   }
 
+  Hud.prototype.renderOperation = function (renderer, world) {
+    var objective = world.objective;
+    var info;
+    if (objective) {
+      info = objective.label;
+      if (world.mode === 'relay') {
+        info += '   ' + Math.ceil(objective.health) + '%   ' + Math.ceil(objective.time) + 'S';
+      } else if (world.mode === 'crossing' || world.mode === 'intercept') {
+        var position = objective.target || world.player;
+        var distance = Math.hypot(position.x - objective.x, position.z - objective.z);
+        info += '   ' + Math.round(distance) + 'M';
+        if (world.mode === 'crossing') {
+          var heading = util.angleDelta(world.player.yaw, util.yawTo(world.player, objective));
+          if (Math.abs(heading) > 0.15) info += heading < 0 ? '   LEFT' : '   RIGHT';
+        }
+      } else info += '   UNLIMITED AMMO';
+    } else if (world.dailyDay) {
+      info = 'DAILY ' + world.dailyDay;
+    }
+    if (info) text(renderer, info, renderer.width * 0.5, 64 * U(renderer), 5.5 * U(renderer), 0, 0.9);
+  };
+
   Hud.prototype.renderTitle = function (renderer, world) {
     var u = U(renderer);
     var cx = renderer.width * 0.5;
@@ -376,7 +418,7 @@
       text(renderer, row.name, cx - 52 * u, yy, 6 * u, -1, 0.95);
       text(renderer, padString(row.score, 6), cx + 62 * u, yy, 6 * u, 1, 0.95);
     }
-    text(renderer, 'O  OPTIONS      V  VIEW      C  COLOR      N  SOUND',
+    text(renderer, 'B  OPERATIONS      K  CONTROLS      O  OPTIONS',
       cx, renderer.height - 30 * u, 5.5 * u, 0, 0.5);
   };
 
@@ -387,7 +429,7 @@
     var u = U(renderer);
     var cx = renderer.width * 0.5;
     var rowH = 12 * u;
-    var w = 150 * u;
+    var w = 180 * u;
     var h = (items.length + 2.4) * rowH;
     var x = cx - w / 2;
     var y = renderer.height * 0.5 - h / 2;
@@ -397,7 +439,7 @@
 
     for (var i = 0; i < items.length; i++) {
       var it = items[i];
-      var yy = y + (2 + i * 1.15) * rowH;
+      var yy = y + (1.5 + i) * rowH;
       var selected = i === index;
       var inten = selected ? 1 : 0.55;
       if (selected) {
@@ -420,19 +462,21 @@
   Hud.prototype.renderHelp = function (renderer, world) {
     var u = U(renderer);
     var cx = renderer.width * 0.5;
+    var keys = world.input.keyLabel.bind(world.input);
     var rows = [
-      ['W  S', 'DRIVE FORWARD / REVERSE'],
-      ['A  D', 'TURN HULL'],
-      ['ARROWS', 'TRAVERSE TURRET / ELEVATE GUN'],
+      [keys('forward') + ' / ' + keys('back'), 'DRIVE FORWARD / REVERSE'],
+      [keys('turnLeft') + ' / ' + keys('turnRight'), 'TURN HULL'],
+      [keys('turretLeft') + ' / ' + keys('turretRight'), 'TRAVERSE TURRET'],
+      [keys('aimUp') + ' / ' + keys('aimDown'), 'ELEVATE GUN'],
       ['MOUSE', 'AIM TURRET'],
-      ['SPACE / CLICK', 'FIRE CANNON'],
-      ['M / RIGHT CLICK', 'FIRE GUIDED MISSILE'],
-      ['P', 'PERISCOPE'],
-      ['T', 'TANK LEVERS ON / OFF'],
-      ['V', 'FIRST / THIRD PERSON'],
+      [keys('fire') + ' / CLICK', 'FIRE CANNON'],
+      [keys('missile') + ' / RMB', 'FIRE GUIDED MISSILE'],
+      [keys('periscope'), 'PERISCOPE'],
+      [keys('controls'), 'TANK LEVERS ON / OFF'],
+      [keys('view'), 'FIRST / THIRD PERSON'],
       ['C', 'PHOSPHOR COLOR'],
       ['N', 'MUTE SOUND'],
-      ['O', 'OPTIONS'],
+      ['K', 'REBIND FROM TITLE OR OPTIONS'],
       ['ESC', 'PAUSE']
     ];
     var rowH = 9 * u;
@@ -445,21 +489,29 @@
       text(renderer, rows[i][0], cx - 85 * u, yy, 5.5 * u, -1, 1);
       text(renderer, rows[i][1], cx - 30 * u, yy, 5.5 * u, -1, 0.65);
     }
-    text(renderer, 'PRESS  ESC  TO  RESUME', cx, y + h - 7 * u, 5.5 * u, 0, 0.6);
+    text(renderer, 'PRESS ESC TO GO BACK', cx, y + h - 7 * u, 5.5 * u, 0, 0.6);
   };
 
   Hud.prototype.renderGameOver = function (renderer, world) {
     var u = U(renderer);
     var cx = renderer.width * 0.5;
     var g = world; /* the world object handed in is the game itself */
-    if (Math.floor(this.blink * 1.6) % 2 === 0) {
-      text(renderer, 'GAME  OVER', cx, renderer.height * 0.34, 20 * u, 0, 1);
+    var y = renderer.height * 0.22;
+    text(renderer, g.runResult || 'GAME OVER', cx, y, 12 * u, 0, 1);
+    var progress = g.objective ? g.objective.label : 'WAVE ' + g.wave;
+    text(renderer, 'SCORE ' + g.score + '   ' + progress + '   KILLS ' + g.kills, cx, y + 17 * u, 7 * u, 0, 0.9);
+    if (!g.runResult && g.lastDamageKind) {
+      text(renderer, 'FINAL HIT: ' + g.lastDamageKind.toUpperCase(), cx, y + 28 * u, 6 * u, 0, 0.8);
     }
-    text(renderer, 'SCORE  ' + padString(g.score, 6), cx, renderer.height * 0.46, 9 * u, 0, 0.9);
-    text(renderer, 'WAVE  ' + g.wave + '     KILLS  ' + g.kills, cx, renderer.height * 0.46 + 14 * u,
-      6.5 * u, 0, 0.7);
-    var acc = g.shotsFired > 0 ? Math.round(g.shotsHit / g.shotsFired * 100) : 0;
-    text(renderer, 'ACCURACY  ' + acc + '%', cx, renderer.height * 0.46 + 24 * u, 6.5 * u, 0, 0.7);
+    if (g.weaponStats) {
+      var shell = g.weaponStats.shell, missile = g.weaponStats.missile;
+      text(renderer, 'HITS / FIRED', cx, y + 40 * u, 5.5 * u, 0, 0.7);
+      text(renderer, 'CANNON ' + shell.hits + '/' + shell.fired + '   MISSILES ' + missile.hits + '/' + missile.fired,
+        cx, y + 50 * u, 7 * u, 0, 0.9);
+    }
+    if (g.dailyDay) {
+      text(renderer, g.dailyDay + '   DAILY BEST ' + g.dailyBest, cx, y + 62 * u, 6 * u, 0, 0.8);
+    }
 
     if (g.enteringInitials) {
       var typed = g.initials + (Math.floor(this.blink * 3) % 2 === 0 ? '_' : ' ');
@@ -468,15 +520,14 @@
       text(renderer, 'LEFT/RIGHT  SLOT      UP/DOWN  LETTER      ENTER  SAVE', cx,
         renderer.height * 0.60 + 34 * u, 5 * u, 0, 0.5);
     } else {
-      text(renderer, 'PRESS  ENTER  TO  PLAY  AGAIN', cx, renderer.height * 0.66, 7.5 * u, 0,
-        Math.floor(this.blink * 2) % 2 === 0 ? 1 : 0.3);
+      text(renderer, 'ENTER  RETRY      ESC  TITLE', cx, renderer.height * 0.66, 7.5 * u, 0, 0.9);
     }
   };
 
   Hud.prototype.renderPaused = function (renderer, world) {
     var u = U(renderer);
     text(renderer, 'PAUSED', renderer.width * 0.5, renderer.height * 0.42, 16 * u, 0, 1);
-    text(renderer, 'ESC  RESUME      O  OPTIONS      R  RESTART',
+    text(renderer, 'ESC RESUME   O OPTIONS   R RESTART   B END RUN',
       renderer.width * 0.5, renderer.height * 0.52, 6 * u, 0, 0.6);
   };
 

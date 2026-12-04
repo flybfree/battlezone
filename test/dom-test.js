@@ -187,7 +187,7 @@ async function bootGame(seed) {
   const game = new BZ.Game({ canvas: env.elements.stage, seed: seed || 20260 });
   game.boot();
   const start = game.newGame.bind(game);
-  game.newGame = () => start(seed || 20260); /* reproducible terrain */
+  game.newGame = (runSeed, mode, day) => start(runSeed ?? (mode ? undefined : seed || 20260), mode, day);
   return { BZ, game, env };
 }
 
@@ -307,12 +307,17 @@ describe('canvas pipeline', () => {
     const { game, env } = await bootGame();
     const canvas = env.elements.stage;
     eq(canvas.width, 1280 * 2, 'device pixels at dpr 2');
-    eq(canvas.style.width, '1280px', 'css size');
     canvas.clientWidth = 800;
     canvas.clientHeight = 450;
-    game.resize();
+    env.root.dispatch('resize');
     eq(canvas.width, 1600);
     eq(canvas.height, 900);
+    game.options.resolution = 0.5;
+    game.resize();
+    eq(canvas.width, 800, 'economy backing width');
+    eq(canvas.height, 450, 'economy backing height');
+    eq(canvas.style.width, undefined, 'CSS controls the displayed width');
+    eq(canvas.style.height, undefined, 'CSS controls the displayed height');
     pump(game, env, 0.2);
     assertClean(canvas.getContext(), 'after resize');
   });
@@ -459,6 +464,81 @@ describe('persistence and settings', () => {
 });
 
 describe('input from real events', () => {
+  it('opens the training range from the title, shows feedback, and summarizes a run', async () => {
+    const { game, env } = await bootGame();
+    const tap = (code) => {
+      env.root.dispatch('keydown', { code });
+      env.root.dispatch('keyup', { code });
+      game.step(1 / 60);
+    };
+    tap('KeyB');
+    eq(game.state, 'operations');
+    tap('ArrowDown');
+    tap('Enter');
+    eq(game.mode, 'training');
+    eq(game.entities.aliveCount(), 2);
+    const targets = game.entities.list;
+    const start = targets.map(target => target.x);
+    tap('KeyM');
+    pump(game, env, 0.3);
+    eq(game.weaponStats.missile.fired, 1);
+    eq(game.player.missiles, 6, 'training ammo replenishes');
+    eq(targets[0].x, start[0], 'stationary target holds position');
+    ok(targets[1].x !== start[1], 'moving target patrols');
+    ok(game.weapons.list.every(shot => !shot.hostile), 'training targets do not return fire');
+    ok(game.missileNotice > 0, 'missile feedback remains visible');
+    tap('Escape');
+    tap('KeyB');
+    eq(game.state, 'gameover');
+    eq(game.runResult, 'RUN ENDED');
+    game.render();
+    assertClean(game.renderer.beamCtx, 'training summary');
+  });
+
+  it('persists a rebound key, sensitivity, and inverted mouse aim from the controls menu', async () => {
+    const { BZ, game, env } = await bootGame();
+    const tap = (code) => {
+      env.root.dispatch('keydown', { code });
+      env.root.dispatch('keyup', { code });
+      game.step(1 / 60);
+    };
+    tap('KeyK');
+    eq(game.state, 'controlSettings');
+    tap('ArrowRight');
+    tap('ArrowDown');
+    tap('Enter');
+    tap('ArrowDown');
+    tap('Enter');
+    tap('KeyI');
+    eq(game.input.keysFor('forward')[0], 'KeyI');
+    tap('Escape');
+    eq(game.state, 'title');
+    const again = new BZ.Game({ canvas: makeCanvas() });
+    eq(again.input.keysFor('forward')[0], 'KeyI');
+    ok(again.input.mouseSensitivity > 0.0022);
+    ok(again.input.invertMouseY);
+    again.input.mouse.dy = 10;
+    ok(again.input.consumeMouseAim().dy < 0);
+  });
+
+  it('replays the same daily conditions and keeps its own best score', async () => {
+    const { game } = await bootGame();
+    game.newGame(undefined, 'daily', '2026-12-03');
+    const snapshot = () => JSON.stringify({
+      seed: game.seed, weather: game.weather.timer, missiles: game.player.missiles,
+      wave: game.wavePlan, ground: game.terrain.heightAt(100, 200), rng: game.entities.rng()
+    });
+    const initial = snapshot();
+    game.score = 420;
+    game.gameOver();
+    eq(game.enteringInitials, false, 'daily scores stay off the arcade table');
+    game.newGame(undefined, 'daily', '2026-12-03');
+    eq(snapshot(), initial);
+    eq(game.dailyBest, 420);
+    game.newGame(undefined, 'daily', '2026-12-04');
+    eq(game.dailyBest, 0);
+    ok(snapshot() !== initial, 'another date changes the challenge');
+  });
   it('a physical key press drives the tank', async () => {
     const { game, env } = await bootGame();
     game.newGame();
@@ -481,7 +561,7 @@ describe('input from real events', () => {
     eq(game.player.missiles, max - 1, 'exactly one missile');
   });
 
-  it('the mouse aims the turret and the deltas flush each frame', async () => {
+  it('the mouse aims the turret and each delta is applied once', async () => {
     const { game, env } = await bootGame();
     game.newGame();
     const yaw = game.player.turretYaw;
@@ -489,9 +569,11 @@ describe('input from real events', () => {
       env.root.dispatch('mousemove', { movementX: -12, movementY: 0 });
       game.step(1 / 60);
     }
-    game.input.endFrame();
-    ok(Math.abs(shortestArc(yaw, game.player.turretYaw)) > 0.2, 'turret followed the mouse');
-    eq(game.input.mouse.dx, 0, 'deltas cleared at the end of the frame');
+    ok(shortestArc(yaw, game.player.turretYaw) < -0.2, 'turret turned left with the mouse');
+    const aimedYaw = game.player.turretYaw;
+    game.step(1 / 60);
+    eq(game.player.turretYaw, aimedYaw, 'the next step does not replay mouse movement');
+    eq(game.input.mouse.dx, 0, 'deltas cleared after aiming');
   });
 
   it('the mouse buttons fire the cannon and the missile', async () => {
@@ -504,9 +586,16 @@ describe('input from real events', () => {
 
     game.player.missiles = 4;
     env.root.dispatch('mousedown', { button: 2 });
-    game.step(1 / 60);
-    ok(game.player.missiles < 4, 'right button fired a missile');
     env.root.dispatch('mouseup', { button: 2 });
+    game.step(1 / 60);
+    eq(game.player.missiles, 3, 'a quick right click fired exactly one missile');
+    const missile = game.weapons.list.find(p => p.type === 'missile' && !p.hostile);
+    ok(missile, 'the missile is in flight');
+    game.renderer.setCamera(game.player.camera);
+    const point = {};
+    game.renderer.project(missile.x, missile.y, missile.z, point);
+    ok(point.visible && point.x >= 0 && point.x <= game.renderer.width &&
+      point.y >= 0 && point.y <= game.renderer.height, 'the missile launches in view');
   });
 
   it('losing focus drops every held key', async () => {

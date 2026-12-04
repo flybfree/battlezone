@@ -63,6 +63,7 @@
     this.mouse = { dx: 0, dy: 0, wheel: 0, left: false, right: false, locked: false };
     this.mouseEnabled = opts.mouseEnabled !== false;
     this.mouseSensitivity = opts.mouseSensitivity != null ? opts.mouseSensitivity : 0.0022;
+    this.invertMouseY = !!opts.invertMouseY;
 
     this._onKeyDown = this._onKeyDown.bind(this);
     this._onKeyUp = this._onKeyUp.bind(this);
@@ -112,7 +113,7 @@
   };
 
   Input.prototype._onKeyDown = function (e) {
-    if (BLOCK_DEFAULT[e.code]) {
+    if (BLOCK_DEFAULT[e.code] || this.bindings.fire.indexOf(e.code) !== -1) {
       if (e.preventDefault) e.preventDefault();
     }
     if (!this._down[e.code]) {
@@ -135,6 +136,8 @@
     this.down = {};
     this.mouse.left = false;
     this.mouse.right = false;
+    this._leftEdge = false;
+    this._rightEdge = false;
   };
 
   Input.prototype._onMouseMove = function (e) {
@@ -151,8 +154,14 @@
   };
 
   Input.prototype._onMouseDown = function (e) {
-    if (e.button === 0) this.mouse.left = true;
-    if (e.button === 2) this.mouse.right = true;
+    if (e.button === 0 && !this.mouse.left) {
+      this.mouse.left = true;
+      this._leftEdge = true;
+    }
+    if (e.button === 2 && !this.mouse.right) {
+      this.mouse.right = true;
+      this._rightEdge = true;
+    }
   };
 
   Input.prototype._onMouseUp = function (e) {
@@ -186,13 +195,9 @@
     }
   };
 
-  /* Call once per frame, before any step reads the state. */
+  /* Refresh the held-key state before a simulation step. */
   Input.prototype.update = function () {
     this.down = this._down;
-    this._leftEdge = this.mouse.left && !this._prevMouseLeft;
-    this._rightEdge = this.mouse.right && !this._prevMouseRight;
-    this._prevMouseLeft = this.mouse.left;
-    this._prevMouseRight = this.mouse.right;
   };
 
   /* Call after a simulation step so an edge is never consumed twice. */
@@ -237,18 +242,28 @@
     return false;
   };
 
+  Input.prototype.pressedCode = function (code) {
+    return !!this._pressed[code];
+  };
+
+  Input.prototype.firstPressedCode = function () {
+    return Object.keys(this._pressed)[0];
+  };
+
   /* -1 when the negative action is held, +1 for the positive one. */
   Input.prototype.axis = function (neg, pos) {
     return (this.isDown(pos) ? 1 : 0) - (this.isDown(neg) ? 1 : 0);
   };
 
-  Input.prototype.mouseAim = function () {
+  Input.prototype.consumeMouseAim = function () {
     if (!this.mouseEnabled) return null;
     if (this.mouse.dx === 0 && this.mouse.dy === 0) return null;
     var out = {
       dx: this.mouse.dx * this.mouseSensitivity,
-      dy: this.mouse.dy * this.mouseSensitivity
+      dy: this.mouse.dy * this.mouseSensitivity * (this.invertMouseY ? -1 : 1)
     };
+    this.mouse.dx = 0;
+    this.mouse.dy = 0;
     return out;
   };
 
@@ -264,6 +279,10 @@
 
   Input.prototype.keysFor = function (action) {
     return (this.bindings[action] || []).slice();
+  };
+
+  Input.prototype.keyLabel = function (action) {
+    return this.keysFor(action).join(' / ').replace(/Key|Digit|Arrow/g, '').toUpperCase();
   };
 
   BZ.Input = Input;

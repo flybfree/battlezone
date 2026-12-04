@@ -154,8 +154,6 @@
     if (this.headless) return;
     this.canvas.width = w;
     this.canvas.height = h;
-    this.canvas.style.width = cssW + 'px';
-    this.canvas.style.height = cssH + 'px';
     this.beam.width = w;
     this.beam.height = h;
     this.glow.width = w;

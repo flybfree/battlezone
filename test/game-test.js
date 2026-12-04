@@ -10,7 +10,7 @@ function newGame(seed = 12345) {
   g.boot();
   const start = g.newGame.bind(g);
   /* Pin the terrain so a failure here is a bug, not a bad roll of the dice. */
-  g.newGame = () => start(seed);
+  g.newGame = (runSeed, mode, day) => start(runSeed ?? (mode ? undefined : seed), mode, day);
   return g;
 }
 
@@ -91,6 +91,22 @@ describe('player physics', () => {
     hold(g, 'KeyS', false);
   });
 
+  it('W and S move along the hull heading on flat ground and never reverse under uphill throttle', () => {
+    for (const [key, direction] of [['KeyW', 1], ['KeyS', -1]]) {
+      for (const grade of [0, 1]) {
+        const g = newGame();
+        g.newGame();
+        g.terrain.slopeAhead = () => grade * direction;
+        const startZ = g.player.z;
+        hold(g, key, true);
+        run(g, 0.5);
+        const travel = (g.player.z - startZ) * direction;
+        if (grade === 0) ok(travel > 0, `${key} moves in the commanded direction`);
+        else close(travel, 0, 1e-9, `${key} stalls on a steep climb`);
+      }
+    }
+  });
+
   it('turns the hull and keeps the turret independent', () => {
     const g = newGame();
     g.newGame();
@@ -98,7 +114,7 @@ describe('player physics', () => {
     hold(g, 'KeyA', true);
     run(g, 0.6);
     hold(g, 'KeyA', false);
-    ok(Math.abs(U.angleDelta(yaw, g.player.yaw)) > 0.3, 'hull turned');
+    ok(U.angleDelta(yaw, g.player.yaw) < -0.3, 'hull turned left');
 
     const turret = g.player.turretYaw;
     const hullAfterTurn = g.player.yaw;
@@ -161,7 +177,7 @@ describe('player physics', () => {
     hold(g, 'ArrowRight', true);
     run(g, 0.4);
     hold(g, 'ArrowRight', false);
-    ok(Math.abs(U.angleDelta(before, g.player.camera.yaw)) > 0.3, 'view followed the turret');
+    ok(U.angleDelta(before, g.player.camera.yaw) > 0.3, 'view turned right');
   });
 
   it('the periscope narrows the field of view', () => {
@@ -607,6 +623,53 @@ describe('menus and options', () => {
   });
 });
 
+describe('operations and weapon feedback', () => {
+  it('resolves relay defense from incoming damage and the defense timer', () => {
+    const g = newGame();
+    g.newGame(undefined, 'relay');
+    const relay = g.objective;
+    const y = g.terrain.heightAt(relay.x, relay.z);
+    g.onExplosion(relay.x, y, relay.z, 11, 100, true, null, 'shell');
+    eq(relay.health, 80);
+    relay.time = DT / 2;
+    g.step(DT);
+    eq(g.runResult, 'RELAY SECURED');
+    g.newGame(undefined, 'relay');
+    g.onExplosion(relay.x, y, relay.z, 11, 600, true, null, 'shell');
+    g.step(DT);
+    eq(g.runResult, 'RELAY DESTROYED');
+  });
+
+  it('ends the crossing at the beacon and the interception at the drop zone or on a hit', () => {
+    const g = newGame();
+    g.newGame(undefined, 'crossing');
+    ok(g.entities.list.every(e => e.type === 'mine'));
+    g.player.z = g.objective.z;
+    g.step(DT);
+    eq(g.runResult, 'CROSSING COMPLETE');
+    g.newGame(undefined, 'intercept');
+    for (let i = 0; i < 360 && g.state === 'playing'; i++) g.step(DT);
+    eq(g.runResult, 'BOMBER REACHED DROP ZONE');
+    g.newGame(undefined, 'intercept');
+    g.damageEntity(g.objective.target, 100, g.player, 'missile');
+    g.step(DT);
+    eq(g.runResult, 'BOMBER INTERCEPTED');
+  });
+
+  it('counts a landed shot once and flashes the hit marker', () => {
+    const g = newGame();
+    g.newGame(undefined, 'training');
+    g.entities.reset();
+    g.entities.spawn(g, 'tank', 0, 32, { practice: {}, hp: 300 });
+    g.player.fireCannon(g);
+    for (let i = 0; i < 16; i++) g.step(DT);
+    eq(g.weaponStats.shell.fired, 1);
+    eq(g.weaponStats.shell.hits, 1, 'direct and splash damage count as one hit');
+    ok(g.hitMarker > 0, 'a nonlethal hit triggers feedback');
+    eq(g.weaponStats.missile.hits, 0);
+  });
+});
+
 describe('whole game soak', () => {
   it('survives two minutes of play with no NaN and no runaway pools', () => {
     const g = newGame(4242);
@@ -899,12 +962,30 @@ describe('screen space', () => {
     ok(middle.length > 4 && middle.length < 60, `crosshair only (${middle.length})`);
   });
 
+  it('the title lettering fits in landscape and portrait windows', () => {
+    const g = freshGame();
+    const r = g.renderer;
+    for (const [width, height] of [[1280, 720], [360, 800]]) {
+      r.resize(width, height, 1);
+      r.beginFrame();
+      g.hud.renderTitle(r, g);
+      ok(r.huds.length > 0, 'the title drew lettering');
+      for (const segment of r.huds) {
+        for (let i = 0; i < segment.n; i++) {
+          const offset = segment.off + i * 2;
+          ok(onScreen({ x: r.coords[offset], y: r.coords[offset + 1] }, r),
+            `title lettering fits at ${width} × ${height}`);
+        }
+      }
+    }
+  });
+
   it('turning the turret moves the world across the screen', () => {
     const g = freshGame();
     g.entities.spawn(g, 'tank', 0, 120, {});
     const centre = capture(g, ONLY_ENTITIES).pts.filter(p =>
       onScreen(p, g.renderer) && Math.abs(p.x - g.renderer.width / 2) < 120).length;
-    g.player.turretYaw = Math.PI / 2; /* look to the left */
+    g.player.turretYaw = Math.PI / 2; /* look to the right */
     g.player.camera.yaw = g.player.yaw + g.player.turretYaw;
     const side = capture(g, ONLY_ENTITIES).pts.filter(p =>
       onScreen(p, g.renderer) && Math.abs(p.x - g.renderer.width / 2) < 120).length;

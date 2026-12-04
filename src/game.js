@@ -16,6 +16,21 @@
   var START_LIVES = 4;
   var STORE_SCORES = 'battlezone.scores';
   var STORE_OPTIONS = 'battlezone.options';
+  var STORE_DAILY = 'battlezone.daily';
+  var OPERATIONS = [
+    { mode: 'arcade', label: 'ARCADE', value: 'ENDLESS WAVES' },
+    { mode: 'training', label: 'TRAINING', value: 'PRACTICE RANGE' },
+    { mode: 'daily', label: 'DAILY', value: 'UTC CHALLENGE' },
+    { mode: 'relay', label: 'DEFEND', value: 'GUARD THE RELAY' },
+    { mode: 'crossing', label: 'CROSSING', value: 'CROSS THE MINEFIELD' },
+    { mode: 'intercept', label: 'INTERCEPT', value: 'STOP THE BOMBER' }
+  ];
+  var CONTROL_ACTIONS = [
+    ['forward', 'FORWARD'], ['back', 'REVERSE'], ['turnLeft', 'TURN LEFT'],
+    ['turnRight', 'TURN RIGHT'], ['turretLeft', 'TURRET LEFT'], ['turretRight', 'TURRET RIGHT'],
+    ['aimUp', 'AIM UP'], ['aimDown', 'AIM DOWN'], ['fire', 'CANNON'], ['missile', 'MISSILE'],
+    ['brake', 'BRAKE'], ['periscope', 'PERISCOPE'], ['view', 'CAMERA'], ['controls', 'DRIVE MODE']
+  ];
 
   var DEFAULT_OPTIONS = {
     palette: 'green',
@@ -27,6 +42,9 @@
     drawDistance: 1,
     resolution: 1,
     missileAssist: true,
+    mouseSensitivity: 0.0022,
+    invertMouseY: false,
+    bindings: null,
   };
 
   var DRAW_DISTANCES = [420, 700, 1000];
@@ -53,7 +71,13 @@
       persistence: [0, 0.22, 0.42][this.options.persistence]
     });
     this.audio = new BZ.Audio();
-    this.input = new BZ.Input({ mouseEnabled: true });
+    this.input = new BZ.Input({
+      mouseSensitivity: this.options.mouseSensitivity, invertMouseY: this.options.invertMouseY
+    });
+    CONTROL_ACTIONS.forEach(function (row) {
+      var code = this.options.bindings && this.options.bindings[row[0]];
+      if (typeof code === 'string') this.input.rebind(row[0], [code]);
+    }, this);
     this.hud = new BZ.Hud();
     this.effects = new BZ.Effects();
     this.weapons = new BZ.Weapons({ missileAssist: this.options.missileAssist });
@@ -62,6 +86,14 @@
     this.terrain = null;
 
     this.state = 'title';
+    this.optionsReturn = 'title';
+    this.hitMarker = 0;
+    this.missileNotice = 0;
+    this.mode = 'arcade';
+    this.objective = null;
+    this.controlIndex = 0;
+    this.rebindAction = null;
+    this.controlNotice = '';
     this.time = 0;
     this.frameCount = 0;
     this.fps = 60;
@@ -72,7 +104,6 @@
     this.lives = START_LIVES;
     this.wave = 1;
     this.kills = 0;
-    this.shotsFired = 0;
     this.shotsHit = 0;
     this.credits = 1;
     this.nextExtraLife = EXTRA_LIFE_EVERY;
@@ -204,6 +235,10 @@
 
   Game.prototype.enterTitle = function () {
     this.state = 'title';
+    this.mode = 'arcade';
+    this.dailyDay = null;
+    this.objective = null;
+    this.paused = false;
     this.attractTimer = 0;
     this.effects.reset();
     this.weapons.reset();
@@ -233,7 +268,17 @@
     this.entities.spawn(this, 'saucer', Math.cos(1.2) * 220, Math.sin(1.2) * 220, {});
   };
 
-  Game.prototype.newGame = function (seed) {
+  Game.prototype.newGame = function (seed, mode, day) {
+    this.mode = mode || 'arcade';
+    this.dailyDay = this.mode === 'daily' ? (day || new Date().toISOString().slice(0, 10)) : null;
+    if (this.dailyDay) seed = Number(this.dailyDay.replace(/-/g, ''));
+    else if (seed == null && this.mode !== 'arcade') seed = 52801;
+    this.objective = null;
+    this.runResult = '';
+    this.lastDamageKind = '';
+    this.hitMarker = 0;
+    this.weaponStats = { shell: { fired: 0, hits: 0 }, missile: { fired: 0, hits: 0 } };
+    this.missileNotice = 0;
     this.audio.init();
     this.audio.resume();
     this.audio.play('start');
@@ -249,16 +294,22 @@
     this.lives = START_LIVES;
     this.wave = 1;
     this.kills = 0;
-    this.shotsFired = 0;
     this.shotsHit = 0;
+    this.waveBonus = 0;
+    this.lockedTarget = null;
+    this.threat = null;
     this.nextExtraLife = EXTRA_LIFE_EVERY;
     this.enteringInitials = false;
     this.initials = '';
-    this.weather = { type: 'clear', intensity: 0, timer: 45 + Math.random() * 45 };
+    this.weatherRng = util.makeRandom(this.seed ^ 0x138c);
+    this.weather = { type: 'clear', intensity: 0, timer: 45 + this.weatherRng() * 45 };
+    this.entities.rng = util.makeRandom(this.seed ^ 0x7e8);
+    this.weapons.missileAssist = this.dailyDay ? true : this.options.missileAssist;
+    this.dailyBest = this.dailyDay ? this.loadDailyBest() : 0;
 
     this.player = new BZ.Player({
-      tankControls: this.player.tankControls,
-      thirdPerson: this.player.thirdPerson
+      tankControls: !this.dailyDay && this.player.tankControls,
+      thirdPerson: !this.dailyDay && this.player.thirdPerson
     });
     this.player.reset({ x: 0, z: 0 });
     this.player.y = this.terrain.heightAt(0, 0);
@@ -266,8 +317,8 @@
 
     this.state = 'playing';
     this.paused = false;
-    this.startWave(1);
-    this.hud.say('WAVE 1', 'ENEMY CONTACTS INBOUND', 2.4);
+    if (this.mode === 'arcade' || this.mode === 'daily') this.startWave(1);
+    else this.startObjective();
   };
 
   Game.prototype.setPaused = function (paused) {
@@ -283,13 +334,87 @@
     this.audio.play('gameover');
     this.entities.reset();
     this.weapons.reset();
-    var qualifies = this.score > 0 &&
+    if (this.dailyDay && this.score > this.dailyBest) {
+      this.dailyBest = this.score;
+      var storage = store();
+      try { if (storage) storage.setItem(STORE_DAILY + '.' + this.dailyDay, String(this.score)); }
+      catch (err) { /* local storage may be unavailable */ }
+    }
+    var qualifies = this.mode === 'arcade' && this.score > 0 &&
       (this.highScores.length < 8 || this.score > this.highScores[this.highScores.length - 1].score);
     if (qualifies) {
       this.enteringInitials = true;
       this.initials = '';
     } else {
       this.enteringInitials = false;
+    }
+  };
+
+  Game.prototype.loadDailyBest = function () {
+    var storage = store();
+    try { return storage ? Number(storage.getItem(STORE_DAILY + '.' + this.dailyDay)) || 0 : 0; }
+    catch (err) { return 0; }
+  };
+
+  Game.prototype.startObjective = function () {
+    this.wavePlan = [];
+    this.waveIntroTimer = 0;
+    this.ambient = 1;
+    this.lives = this.mode === 'training' ? START_LIVES : 1;
+    if (this.mode === 'training') {
+      this.objective = { label: 'TRAINING RANGE' };
+      this.updateObjective(0);
+      this.hud.say('TRAINING RANGE', 'UNLIMITED AMMO', 3);
+    } else if (this.mode === 'relay') {
+      this.objective = { label: 'DEFEND RELAY', x: 0, z: 20, health: 100, time: 40 };
+      this.entities.spawn(this, 'tank', -85, 210, {});
+      this.entities.spawn(this, 'tank', 85, 210, {});
+      this.entities.spawn(this, 'smartTank', 0, 325, {});
+      this.hud.say('DEFEND RELAY', 'HOLD FOR 40 SECONDS', 3);
+    } else if (this.mode === 'crossing') {
+      this.objective = { label: 'REACH BEACON', x: 0, z: 390 };
+      for (var row = 0; row < 7; row++) {
+        for (var col = -3; col <= 3; col++) {
+          this.entities.spawn(this, 'mine', col * 28 + (row % 2) * 14, 76 + row * 43, {});
+        }
+      }
+      this.hud.say('CROSS THE MINEFIELD', 'REACH THE BEACON', 3);
+    } else if (this.mode === 'intercept') {
+      this.objective = { label: 'INTERCEPT BOMBER', x: 0, z: 100 };
+      var jet = this.entities.spawn(this, 'jet', 0, 460, {});
+      jet.yaw = Math.PI;
+      this.objective.target = jet;
+      this.hud.say('INTERCEPT BOMBER', 'STOP IT BEFORE THE BEACON', 3);
+    }
+  };
+
+  Game.prototype.resetPracticeTargets = function () {
+    this.entities.spawn(this, 'tank', -24, 112, { practice: {} });
+    this.entities.spawn(this, 'saucer', 24, 155, { practice: { moving: true, x: 24 } });
+  };
+
+  Game.prototype.finishOperation = function (result) {
+    this.runResult = result;
+    this.gameOver();
+  };
+
+  Game.prototype.updateObjective = function (dt) {
+    var objective = this.objective;
+    if (this.mode === 'training') {
+      this.player.shells = BZ.Player.LIMITS.SHELL_MAX;
+      this.player.missiles = BZ.Player.LIMITS.MISSILE_MAX;
+      if (!this.entities.aliveCount()) this.resetPracticeTargets();
+    } else if (this.mode === 'relay') {
+      objective.time -= dt;
+      if (objective.health <= 0) this.finishOperation('RELAY DESTROYED');
+      else if (objective.time <= 0 || !this.entities.aliveCount()) this.finishOperation('RELAY SECURED');
+    } else if (this.mode === 'crossing') {
+      if (Math.hypot(this.player.x - objective.x, this.player.z - objective.z) < 15) {
+        this.finishOperation('CROSSING COMPLETE');
+      }
+    } else if (this.mode === 'intercept') {
+      if (!objective.target.alive) this.finishOperation('BOMBER INTERCEPTED');
+      else if (objective.target.z <= objective.z) this.finishOperation('BOMBER REACHED DROP ZONE');
     }
   };
 
@@ -310,7 +435,7 @@
   Game.prototype.startWave = function (n) {
     this.wave = n;
     this.wavePlan = BZ.Entities.wavePlan(n);
-    this.difficulty = BZ.Entities.difficulty(n);
+    this.difficulty = BZ.Entities.difficulty(this.dailyDay ? n : n + this.options.difficulty - 1);
     this.waveIntroTimer = 2.2;
     this.waveSpawnTimer = 0;
     this.ambient = (n % 4 === 0) ? 0.72 : 1; /* every fourth wave is a night op */
@@ -344,7 +469,9 @@
 
     if (!this.wavePlan.length && !this.entities.spawns.length &&
         this.entities.aliveCount() === 0) {
-      var acc = this.shotsFired > 0 ? this.shotsHit / this.shotsFired : 0;
+      var shell = this.weaponStats.shell, missile = this.weaponStats.missile;
+      var fired = shell.fired + missile.fired;
+      var acc = fired ? (shell.hits + missile.hits) / fired : 0;
       this.waveBonus = 250 * this.wave + Math.round(acc * 500);
       this.addScore(this.waveBonus);
       this.player.missiles = Math.min(BZ.Player.LIMITS.MISSILE_MAX, this.player.missiles + 2);
@@ -392,8 +519,9 @@
   };
 
   Game.prototype.damagePlayer = function (amount, source, kind) {
-    if (!this.player.alive || this.player.dead || this.player.invulnerable > 0) return false;
+    if (this.mode === 'training' || !this.player.alive || this.player.dead || this.player.invulnerable > 0) return false;
     this.player.kill(this, source, kind);
+    this.lastDamageKind = kind || (source && source.type) || 'unknown';
     this.hud.damageFlash = 1;
     this.lives--;
     return true;
@@ -403,7 +531,13 @@
    * Single entry point for every detonation: visuals, terrain damage and
    * area damage to whatever is nearby.
    */
-  Game.prototype.onExplosion = function (x, y, z, radius, damage, hostile, source, kind) {
+  Game.prototype.onExplosion = function (x, y, z, radius, damage, hostile, source, kind, projectile) {
+    if (hostile && this.mode === 'relay' && this.objective) {
+      var relay = this.objective;
+      var distance = Math.hypot(x - relay.x, z - relay.z, y - this.terrain.heightAt(relay.x, relay.z));
+      var falloff = Math.max(0, 1 - distance / (radius + 10));
+      relay.health = Math.max(0, relay.health - damage * 0.2 * falloff);
+    }
     var big = radius >= 14;
     this.effects.explosion(x, y, z, {
       size: radius * 0.55, color: hostile ? COLOR.ENEMY : COLOR.SHELL,
@@ -417,6 +551,11 @@
 
     /* Direct area damage: anything inside the blast takes a scaled hit. */
     var hits = this.weapons.damageInRadius(this, x, y, z, radius, damage, hostile, source);
+    if (projectile && !hostile && source === this.player && this.weaponStats &&
+        this.weaponStats[kind] && (projectile.directHit || hits.length)) {
+      this.weaponStats[kind].hits++;
+      this.hitMarker = 0.25;
+    }
     for (var i = 0; i < hits.length; i++) {
       var h = hits[i];
       if (h.what === 'player') {
@@ -445,12 +584,20 @@
         break;
       case 'paused':
         this.hud.update(dt);
-        this.handleGlobalKeys();
+        if (this.input.pressedCode('KeyB')) this.finishOperation('RUN ENDED');
+        else this.handleGlobalKeys();
         break;
       case 'options':
         this.hud.update(dt);
-        this.handleMenuInput();
-        this.handleGlobalKeys();
+        if (this.input.pressedCode('KeyK')) this.openControls('options');
+        else if (this.input.pressed('options') || this.input.pressed('pause')) this.state = this.optionsReturn;
+        else this.handleMenuInput();
+        break;
+      case 'controlSettings':
+        this.stepControlSettings();
+        break;
+      case 'operations':
+        this.stepOperations();
         break;
       case 'help':
         this.hud.update(dt);
@@ -466,6 +613,86 @@
   };
 
   var ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+  Game.prototype.stepOperations = function () {
+    var i = this.input;
+    if (i.pressed('pause') || i.pressedCode('KeyB')) this.state = 'title';
+    else if (i.pressed('up')) this.operationIndex = (this.operationIndex + OPERATIONS.length - 1) % OPERATIONS.length;
+    else if (i.pressed('down')) this.operationIndex = (this.operationIndex + 1) % OPERATIONS.length;
+    else if (i.pressed('start')) this.newGame(undefined, OPERATIONS[this.operationIndex].mode);
+  };
+
+  Game.prototype.openControls = function (returnState) {
+    this.controlReturn = returnState;
+    this.controlIndex = 0;
+    this.rebindAction = null;
+    this.controlNotice = '';
+    this.state = 'controlSettings';
+  };
+
+  Game.prototype.controlItems = function () {
+    var items = [
+      { label: 'MOUSE SENSITIVITY', value: Math.round(this.input.mouseSensitivity / 0.0022 * 100) + '%' },
+      { label: 'INVERT MOUSE Y', value: this.input.invertMouseY ? 'ON' : 'OFF' }
+    ];
+    CONTROL_ACTIONS.forEach(function (row) {
+      items.push({ label: row[1], value: this.input.keyLabel(row[0]) });
+    }, this);
+    items.push({ label: 'RESET CONTROLS', value: 'ENTER' });
+    return items;
+  };
+
+  Game.prototype.stepControlSettings = function () {
+    var i = this.input;
+    var code = i.firstPressedCode();
+    if (this.rebindAction) {
+      if (!code) return;
+      if (code === 'Escape') {
+        this.rebindAction = null;
+        this.controlNotice = '';
+        return;
+      }
+      var action = this.rebindAction;
+      var reserved = ['Escape', 'Enter', 'NumpadEnter', 'KeyB', 'KeyH', 'KeyK', 'KeyO',
+        'KeyR', 'KeyC', 'KeyN', 'F1'];
+      var taken = CONTROL_ACTIONS.some(function (row) {
+        return row[0] !== action && i.keysFor(row[0]).indexOf(code) !== -1;
+      });
+      if (taken || reserved.indexOf(code) !== -1) {
+        this.controlNotice = 'KEY IN USE   TRY ANOTHER OR ESC';
+        return;
+      }
+      i.rebind(action, [code]);
+      if (!this.options.bindings) this.options.bindings = {};
+      this.options.bindings[action] = code;
+      this.saveOptions();
+      this.rebindAction = null;
+      this.controlNotice = '';
+      return;
+    }
+
+    var count = CONTROL_ACTIONS.length + 3;
+    if (i.pressed('pause') || i.pressedCode('KeyK')) this.state = this.controlReturn;
+    else if (i.pressed('up')) this.controlIndex = (this.controlIndex + count - 1) % count;
+    else if (i.pressed('down')) this.controlIndex = (this.controlIndex + 1) % count;
+    else if (this.controlIndex === 0 && (i.pressed('left') || i.pressed('right'))) {
+      var delta = i.pressed('left') ? -1 : 1;
+      this.options.mouseSensitivity = i.mouseSensitivity = util.clamp(i.mouseSensitivity + delta * 0.00022, 0.00044, 0.0044);
+      this.saveOptions();
+    } else if (this.controlIndex === 1 && (i.pressed('left') || i.pressed('right') || i.pressed('start'))) {
+      this.options.invertMouseY = i.invertMouseY = !i.invertMouseY;
+      this.saveOptions();
+    } else if (i.pressed('start') && this.controlIndex === count - 1) {
+      i.resetBindings();
+      this.options.bindings = null;
+      this.options.mouseSensitivity = i.mouseSensitivity = DEFAULT_OPTIONS.mouseSensitivity;
+      this.options.invertMouseY = i.invertMouseY = DEFAULT_OPTIONS.invertMouseY;
+      this.saveOptions();
+    } else if (i.pressed('start') && this.controlIndex >= 2) {
+      this.rebindAction = CONTROL_ACTIONS[this.controlIndex - 2][0];
+      this.controlNotice = 'PRESS NEW KEY   ESC CANCEL';
+    }
+  };
 
   Game.prototype.stepGameOver = function () {
     var i = this.input;
@@ -492,7 +719,7 @@
       return;
     }
     if (i.pressed('start') || i.pressed('fire') || i.pressed('restart')) {
-      this.newGame();
+      this.newGame(this.mode === 'arcade' ? undefined : this.seed, this.mode, this.dailyDay);
       return;
     }
     if (i.pressed('pause')) this.enterTitle();
@@ -523,27 +750,30 @@
         cam.x + Math.cos(a) * 220, cam.z + Math.sin(a) * 220, { accuracy: 0.25 });
     }
 
-    if (this.input.pressed('start') || this.input.pressed('fire')) {
+    if (this.input.pressedCode('KeyB')) {
+      this.operationIndex = 0;
+      this.state = 'operations';
+    } else if (this.input.pressedCode('KeyK')) {
+      this.openControls('title');
+    } else if (this.input.pressed('start') || this.input.pressed('fire')) {
       this.newGame();
     }
     this.handleGlobalKeys();
   };
 
   Game.prototype.stepPlaying = function (dt) {
+    this.hitMarker = Math.max(0, this.hitMarker - dt);
+    this.missileNotice = Math.max(0, this.missileNotice - dt);
     this.player.update(dt, this, this.input);
     this.entities.update(dt, this);
     this.weapons.update(dt, this);
     this.effects.update(dt, this.terrain);
     this.hud.update(dt);
     this.updateWeather(dt);
-    this.updateWave(dt);
-    this.updateThreat();
-    this.updateLockTarget();
-    this.audio.updateEngine({ throttle: this.player.throttle, speed: this.player.speed });
-
     if (this.player.dead && this.player.respawnTimer <= 0) {
       if (this.lives <= 0) {
         this.gameOver();
+        return;
       } else {
         /* Respawn away from the worst of the fighting. */
         var spot = this.entities.pickSpawnPoint(this, 120, 260);
@@ -552,6 +782,12 @@
         this.hud.say('READY', null, 1.4);
       }
     }
+    if (!this.player.dead && this.objective) this.updateObjective(dt);
+    else if (!this.objective) this.updateWave(dt);
+    if (this.state === 'gameover') return;
+    this.updateThreat();
+    this.updateLockTarget();
+    this.audio.updateEngine({ throttle: this.player.throttle, speed: this.player.speed });
     this.handleGlobalKeys();
   };
 
@@ -560,19 +796,23 @@
     if (i.pressed('pause')) {
       if (this.state === 'playing') this.setPaused(true);
       else if (this.state === 'paused') this.setPaused(false);
-      else if (this.state === 'options' || this.state === 'help') this.state = 'playing';
+      else if (this.state === 'help') this.state = this.helpReturn;
       else if (this.state === 'title') this.enterTitle();
     }
     if (i.pressed('options')) {
-      if (this.state === 'options') this.state = this.paused ? 'paused' : 'playing';
-      else if (this.state === 'playing' || this.state === 'paused' || this.state === 'title') {
+      if (this.state === 'playing' || this.state === 'paused' || this.state === 'title') {
+        this.optionsReturn = this.state;
         this.state = 'options';
         this.menuIndex = 0;
         this.audio.play('ui');
       }
     }
     if (i.pressed('help')) {
-      this.state = this.state === 'help' ? (this.paused ? 'paused' : 'playing') : 'help';
+      if (this.state === 'help') this.state = this.helpReturn;
+      else {
+        this.helpReturn = this.state;
+        this.state = 'help';
+      }
     }
     if (i.pressed('mute')) {
       this.options.sound = !this.options.sound;
@@ -598,7 +838,7 @@
       this.hud.say(this.player.tankControls ? 'TANK  LEVERS' : 'MODERN  CONTROLS', null, 1.2);
     }
     if (i.pressed('restart') && (this.state === 'paused' || this.state === 'gameover')) {
-      this.newGame();
+      this.newGame(this.mode === 'arcade' ? undefined : this.seed, this.mode, this.dailyDay);
     }
   };
 
@@ -608,11 +848,11 @@
     if (w.timer <= 0) {
       if (w.type === 'clear') {
         w.type = 'sandstorm';
-        w.timer = 18 + Math.random() * 22;
+        w.timer = 18 + this.weatherRng() * 22;
         this.hud.say('SANDSTORM', 'VISIBILITY  REDUCED', 2.5);
       } else {
         w.type = 'clear';
-        w.timer = 50 + Math.random() * 60;
+        w.timer = 50 + this.weatherRng() * 60;
       }
     }
     var target = w.type === 'sandstorm' ? 1 : 0;
@@ -635,25 +875,9 @@
 
   /* What the crosshair is currently on, for the lock bracket. */
   Game.prototype.updateLockTarget = function () {
-    var cam = this.player.camera;
-    var dir = util.dirFromYawPitch(cam.yaw, cam.pitch);
-    var best = null, bestDot = Math.cos(0.1);
-    var list = this.entities.list;
-    for (var i = 0; i < list.length; i++) {
-      var e = list[i];
-      if (!e.alive || !e.lockable) continue;
-      var dx = e.x - cam.x, dy = e.y + e.hitHeight - cam.y, dz = e.z - cam.z;
-      var d = Math.hypot(dx, dy, dz);
-      if (d < 1) continue;
-      var dot = (dx * dir.x + dy * dir.y + dz * dir.z) / d;
-      if (dot > bestDot) { bestDot = dot; best = e; }
-    }
-    this.lockedTarget = best;
-    if (best) {
-      var p = this._proj || (this._proj = { x: 0, y: 0, z: 0, visible: false });
-      this.renderer.project(best.x, best.y + best.hitHeight, best.z, p);
-      best.screen = p.visible ? { x: p.x, y: p.y, depth: p.z } : null;
-    }
+    var launch = this.player.missileLaunchPoint();
+    this.lockedTarget = this.weapons.missileAssist && !this.player.dead ?
+      this.weapons.pickLockTarget(this, launch.x, launch.y, launch.z, launch.yaw, launch.pitch) : null;
   };
 
   /* --- rendering -------------------------------------------------------- */
@@ -678,16 +902,29 @@
     this.weapons.render(r);
     this.effects.render(r);
     this.player.render(r, this);
+    var beacon = this.objective;
+    if (beacon && beacon.x != null && this.state !== 'gameover') {
+      var ground = this.terrain.heightAt(beacon.x, beacon.z);
+      var color = { color: COLOR.HUD, intensity: 0.9 };
+      r.pushSeg(beacon.x, ground, beacon.z, beacon.x, ground + 18, beacon.z, color);
+      r.pushSeg(beacon.x - 7, ground + 12, beacon.z, beacon.x + 7, ground + 12, beacon.z, color);
+    }
 
     if (this.weather.intensity > 0.05) this.renderWeather(r);
 
     /* HUD layer. */
     if (this.state === 'title') {
       this.hud.renderTitle(r, this);
+    } else if (this.state === 'operations') {
+      this.hud.renderMenu(r, 'OPERATIONS', OPERATIONS, this.operationIndex, 'UP/DOWN SELECT   ENTER PLAY   ESC BACK');
+    } else if (this.state === 'controlSettings') {
+      var first = Math.max(0, this.controlIndex - 7);
+      this.hud.renderMenu(r, 'CONTROLS', this.controlItems().slice(first, first + 8),
+        this.controlIndex - first, this.controlNotice || 'ARROWS SELECT / ADJUST   ENTER BIND   ESC BACK');
     } else if (this.state === 'options') {
       this.hud.renderStatus(r, this);
       this.hud.renderMenu(r, 'OPTIONS', this.buildMenu(), this.menuIndex,
-        'UP/DOWN  SELECT      LEFT/RIGHT  CHANGE      O  BACK');
+        'ARROWS SELECT / CHANGE   K CONTROLS   O BACK');
     } else if (this.state === 'help') {
       this.hud.renderHelp(r, this);
     } else if (this.state === 'gameover') {
@@ -696,6 +933,7 @@
       this.hud.renderStatus(r, this);
       this.hud.renderRadar(r, this);
       this.hud.renderCrosshair(r, this);
+      this.hud.renderOperation(r, this);
       this.hud.renderPeriscope(r, this);
       this.hud.renderMessages(r, this);
       this.hud.renderWaveIntro(r, this);
@@ -727,15 +965,15 @@
   Game.prototype.buildMenu = function () {
     var o = this.options;
     return [
-      { label: 'DIFFICULTY', value: DIFFICULTY_NAMES[util.clamp(o.difficulty, 0, 3)] },
+      { label: 'DIFFICULTY', value: this.dailyDay ? 'DAILY NORMAL' : DIFFICULTY_NAMES[util.clamp(o.difficulty, 0, 3)] },
       { label: 'PHOSPHOR', value: String(o.palette).toUpperCase() },
       { label: 'GLOW', value: o.glow ? 'ON' : 'OFF' },
       { label: 'SCANLINES', value: o.scanlines ? 'ON' : 'OFF' },
       { label: 'PERSISTENCE', value: ['OFF', 'LOW', 'HIGH'][util.clamp(o.persistence, 0, 2)] },
       { label: 'SOUND', value: o.sound ? 'ON' : 'OFF' },
-      { label: 'MISSILE ASSIST', value: o.missileAssist ? 'ON' : 'OFF' },
+      { label: 'MISSILE ASSIST', value: this.dailyDay && this.optionsReturn !== 'title' ? 'DAILY ON' : (o.missileAssist ? 'ON' : 'OFF') },
       { label: 'VIEW DISTANCE', value: ['NEAR', 'MID', 'FAR'][util.clamp(o.drawDistance, 0, 2)] },
-      { label: 'RESOLUTION', value: ['ECONOMY', 'BALANCED', 'FULL'][util.clamp(Math.round(o.resolution * 2) - 1, 0, 2)] }
+      { label: 'RESOLUTION', value: ['ECONOMY', 'BALANCED', 'FULL'][util.clamp(Math.round((o.resolution - 0.5) * 4), 0, 2)] }
     ];
   };
 
@@ -748,8 +986,12 @@
   Game.prototype.adjustMenu = function (delta) {
     var o = this.options;
     switch (this.menuIndex) {
-      case 0: o.difficulty = util.clamp(o.difficulty + delta, 0, 3);
-        this.difficulty = BZ.Entities.difficulty(this.wave + o.difficulty - 1); break;
+      case 0:
+        if (!this.dailyDay) {
+          o.difficulty = util.clamp(o.difficulty + delta, 0, 3);
+          this.difficulty = BZ.Entities.difficulty(this.wave + o.difficulty - 1);
+        }
+        break;
       case 1: {
         var i = PALETTES.indexOf(o.palette);
         o.palette = PALETTES[util.clamp((i + delta + PALETTES.length) % PALETTES.length, 0, 3)];
@@ -762,7 +1004,12 @@
         this.renderer.persistence = [0, 0.22, 0.42][o.persistence]; break;
       case 5: o.sound = !o.sound; this.audio.setMuted(!o.sound);
         if (o.sound) this.audio.startEngine(); else this.audio.stopEngine(); break;
-      case 6: o.missileAssist = !o.missileAssist; this.weapons.missileAssist = o.missileAssist; break;
+      case 6:
+        if (!this.dailyDay || this.optionsReturn === 'title') {
+          o.missileAssist = !o.missileAssist;
+          this.weapons.missileAssist = o.missileAssist;
+        }
+        break;
       case 7: o.drawDistance = util.clamp(o.drawDistance + delta, 0, 2); break;
       case 8: o.resolution = util.clamp(o.resolution + delta * 0.25, 0.5, 1);
         this.resize(); break;
@@ -804,7 +1051,7 @@
     if (steps >= MAX_STEPS) this.accumulator = 0;
 
     this.render();
-    this.input.endFrame();
+    if (steps > 0) this.input.endFrame();
     this.frameCount++;
   };
 

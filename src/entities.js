@@ -117,6 +117,14 @@
     e.lockable = spec.lockable;
     e.flying = spec.flying;
     e.friendly = false;
+    e.practice = opts.practice || null;
+    e.bombTimer = 0;
+    e.fuse = 0;
+    e.speedNow = 0;
+    e.speedTarget = 0;
+    e.aimYaw = null;
+    e.aimPitch = null;
+    e.dodgeFlash = 0;
     e.dodges = !!spec.dodges;
     e.state = 'spawn';
     e.timer = 0;
@@ -270,7 +278,12 @@
       var pz = player ? player.z : 0;
       var dist = Math.hypot(e.x - px, e.z - pz);
 
-      if (e.type === 'tank' || e.type === 'smartTank') {
+      if (e.practice) {
+        if (e.practice.moving) {
+          e.x = e.practice.x + Math.sin(e.age * 0.8) * 34;
+          e.vx = Math.cos(e.age * 0.8) * 27.2;
+        }
+      } else if (e.type === 'tank' || e.type === 'smartTank') {
         this._updateGroundTank(e, dt, world, dist, px, pz);
       } else if (e.type === 'saucer') {
         this._updateSaucer(e, dt, world, dist, px, pz);
@@ -333,11 +346,18 @@
   };
 
   Entities.prototype._updateGroundTank = function (e, dt, world, dist, px, pz) {
+    var aimHeight = world.player ? world.player.y + 1.4 : 0;
+    if (world.mode === 'relay' && world.objective) {
+      px = world.objective.x;
+      pz = world.objective.z;
+      aimHeight = world.terrain.heightAt(px, pz) + 1.4;
+      dist = Math.hypot(e.x - px, e.z - pz);
+    }
     this._steerGround(e, dt, world, px, pz, dist);
 
-    /* Aim: turret tracks the player with a wave-scaled error. */
+    /* Aim at the current objective with a wave-scaled error. */
     var spec = TYPES[e.type];
-    var aim = leadShot(e, { x: px, y: (world.player ? world.player.y + 1.4 : 0), z: pz },
+    var aim = leadShot(e, { x: px, y: aimHeight, z: pz },
       BZ.Weapons.SPECS.shell.speed, BZ.Weapons.SPECS.shell.gravity);
     if (aim) {
       e.aimYaw = util.approach(e.aimYaw != null ? e.aimYaw : aim.yaw, aim.yaw, 6, dt);
@@ -347,7 +367,7 @@
     e.fireTimer -= dt;
     if (e.fireTimer <= 0 && dist < spec.fireRange && aim) {
       var aligned = Math.abs(util.angleDelta(e.aimYaw, aim.yaw)) < 0.12;
-      if (aligned && hasLineOfSight(world.terrain, e.x, e.y + 2.4, e.z, px, 1.5, pz)) {
+      if (aligned && hasLineOfSight(world.terrain, e.x, e.y + 2.4, e.z, px, aimHeight, pz)) {
         var err = (1 - e.accuracy);
         var yaw = e.aimYaw + util.randRange(this.rng, -1, 1) * err * 0.16;
         var pitch = e.aimPitch + util.randRange(this.rng, -1, 1) * err * 0.09;
@@ -430,7 +450,8 @@
 
     /* Pass over the player, then loop back around. */
     e.bombTimer = (e.bombTimer || 0) - dt;
-    if (world.player && dist < 260 && e.bombTimer <= 0) {
+    if (world.player && dist < 260 && e.bombTimer <= 0 &&
+        !(world.mode === 'intercept' && world.objective.target === e)) {
       world.weapons.fireBomb(world, {
         x: e.x, y: e.y - 1, z: e.z,
         vx: e.vx * 0.55, vy: -6, vz: e.vz * 0.55,

@@ -21,6 +21,7 @@
   }
   #stage {
     position: fixed; inset: 0;
+    width: 100%; height: 100%;
     display: block;
     background: #000;
     cursor: crosshair;
@@ -198,9 +199,6 @@
       });
       window.addEventListener('keydown', wake, { once: true });
       window.addEventListener('touchstart', wake, { once: true, passive: true });
-
-      /* Keep the tube the right shape when the window changes. */
-      window.addEventListener('resize', function () { game.resize(); });
     })();
   </script>
 </body>

@@ -105,6 +105,7 @@
     p.aimYaw = o.yaw;
     p.aimPitch = o.pitch;
     p.lock = !!o.lock;
+    p.directHit = false;
     p.spin = 0;
     if (world && world.effects) world.effects.smokePuff(p.x, p.y, p.z, spec.color);
     return p;
@@ -168,7 +169,7 @@
 
   Weapons.prototype._explode = function (world, p) {
     if (world && world.onExplosion) {
-      world.onExplosion(p.x, p.y, p.z, p.spec.blast, p.spec.damage, p.hostile, p.owner, p.type);
+      world.onExplosion(p.x, p.y, p.z, p.spec.blast, p.spec.damage, p.hostile, p.owner, p.type, p);
     } else if (world && world.effects) {
       world.effects.explosion(p.x, p.y, p.z, {
         size: p.spec.blast * 0.5, color: p.spec.color, big: p.type !== 'shell'
@@ -300,6 +301,7 @@
         if (!e.alive || e === p.owner || !e.hittable) continue;
         if (segmentSphere(p.px, p.py, p.pz, p.x, p.y, p.z, e.x, e.y + e.hitHeight, e.z, r + e.hitRadius)) {
           if (world.damageEntity) world.damageEntity(e, spec.damage, p.owner, p.type);
+          p.directHit = true;
           hitSomething = true;
           break;
         }

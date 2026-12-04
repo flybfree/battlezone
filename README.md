@@ -45,6 +45,8 @@ screen once to capture the mouse and unlock sound.
 | `C` | Phosphor colour: green, amber, white, colour |
 | `N` | Mute |
 | `O` | Options |
+| `B` | Operations from the title screen, or end the run from Pause |
+| `K` | Control settings from the title screen or Options |
 | `F1` | Controls |
 | `Esc` | Pause |
 
@@ -52,6 +54,21 @@ The turret is independent of the hull and the camera is welded to the turret,
 exactly like the cabinet: you drive with the left hand and aim with the right.
 `T` switches to the original's dual-throttle feel, where each lever drives one
 track and opposing them pivots the tank on the spot.
+
+## Operations
+
+Press **B** at the title screen and use the arrow keys and **Enter** to select a mode.
+
+- **Arcade** plays the original endless wave sequence.
+- **Training** gives you unlimited ammunition, a stationary target, and a moving target. Clear both to reset the range.
+- **Daily** uses the UTC date to set the terrain and random sequence. It starts with the standard arcade loadout and missile assist enabled. Your best score for each date is saved in this browser.
+- **Defend** asks you to keep the relay alive for 40 seconds or eliminate the attackers.
+- **Crossing** sends you through a minefield to a marked beacon, with distance and direction shown on the HUD.
+- **Intercept** gives you one pass to shoot down a bomber before it reaches the drop zone.
+
+The crosshair shows missile lock, cooldown, and empty-rack feedback and flashes when a shot lands. The results screen reports progress, what ended the run, and hits versus shots fired for each weapon. Press **Esc**, then **B**, to end a run and see the results.
+
+Press **K** at the title screen or in Options to change mouse sensitivity, invert vertical mouse aim, or rebind gameplay keys. Use the arrows to select or adjust settings and **Enter** to bind a key. Settings save locally when browser storage is available.
 
 ## What is in it
 
