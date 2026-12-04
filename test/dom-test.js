@@ -610,9 +610,8 @@ describe('input from real events', () => {
       env.root.dispatch('keyup', { code });
       game.step(1 / 60);
     };
-    tap('KeyB');
-    eq(game.state, 'operations');
     tap('ArrowDown');
+    eq(game.operationIndex, 1, 'the title screen selects Training directly');
     tap('Enter');
     eq(game.mode, 'training');
     eq(game.entities.aliveCount(), 2);

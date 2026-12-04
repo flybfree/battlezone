@@ -57,7 +57,7 @@ track and opposing them pivots the tank on the spot.
 
 ## Operations
 
-Press **B** at the title screen and use the arrow keys and **Enter** to select a mode.
+Use the arrow keys and **Enter** to choose a mode directly on the title screen.
 
 - **Arcade** plays the original endless wave sequence.
 - **Training** gives you unlimited ammunition, a stationary target, and a moving target. Clear both to reset the range.

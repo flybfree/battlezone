@@ -336,6 +336,7 @@
 
   Game.prototype.enterTitle = function () {
     this.state = 'title';
+    this.operationIndex = 0;
     this.mode = 'arcade';
     this.dailyDay = null;
     this.objective = null;
@@ -718,9 +719,13 @@
   Game.prototype.stepOperations = function () {
     var i = this.input;
     if (i.pressed('pause') || i.pressedCode('KeyB')) this.state = 'title';
-    else if (i.pressed('up')) this.operationIndex = (this.operationIndex + OPERATIONS.length - 1) % OPERATIONS.length;
-    else if (i.pressed('down')) this.operationIndex = (this.operationIndex + 1) % OPERATIONS.length;
+    else if (i.pressed('up') || i.pressed('down')) this.moveOperation(i.pressed('up') ? -1 : 1);
     else if (i.pressed('start')) this.newGame(undefined, OPERATIONS[this.operationIndex].mode);
+  };
+
+  Game.prototype.moveOperation = function (delta) {
+    this.operationIndex = (this.operationIndex + delta + OPERATIONS.length) % OPERATIONS.length;
+    this.audio.play('ui');
   };
 
   Game.prototype.openControls = function (returnState) {
@@ -856,8 +861,10 @@
       this.state = 'operations';
     } else if (this.input.pressedCode('KeyK')) {
       this.openControls('title');
+    } else if (this.input.pressed('up') || this.input.pressed('down')) {
+      this.moveOperation(this.input.pressed('up') ? -1 : 1);
     } else if (this.input.pressed('start') || this.input.pressed('fire')) {
-      this.newGame();
+      this.newGame(undefined, OPERATIONS[this.operationIndex].mode);
     }
     this.handleGlobalKeys();
   };
@@ -1015,7 +1022,7 @@
 
     /* HUD layer. */
     if (this.state === 'title') {
-      this.hud.renderTitle(r, this);
+      this.hud.renderTitle(r, this, OPERATIONS);
     } else if (this.state === 'operations') {
       this.hud.renderMenu(r, 'OPERATIONS', OPERATIONS, this.operationIndex, 'UP/DOWN SELECT   ENTER PLAY   ESC BACK');
     } else if (this.state === 'controlSettings') {

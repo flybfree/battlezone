@@ -390,36 +390,25 @@
     if (info) text(renderer, info, renderer.width * 0.5, 64 * U(renderer), 5.5 * U(renderer), 0, 0.9);
   };
 
-  Hud.prototype.renderTitle = function (renderer, world) {
+  Hud.prototype.renderTitle = function (renderer, world, operations) {
     var u = U(renderer);
     var cx = renderer.width * 0.5;
     var g = world; /* the world object handed in is the game itself */
-    var top = renderer.height * 0.16;
-
-    text(renderer, 'BATTLEZONE', cx, top, 26 * u, 0, 1);
-    text(renderer, 'VECTOR  ARCADE', cx, top + 32 * u, 6 * u, 0, 0.6);
-
-    var promptOn = Math.floor(this.blink * 2.2) % 2 === 0;
-    if (promptOn) {
-      text(renderer, 'PRESS  ENTER  TO  PLAY', cx, renderer.height * 0.52, 9 * u, 0, 1);
-    }
-    text(renderer, 'CREDIT  ' + g.credits, 12 * u, renderer.height - 14 * u, 6 * u, -1, 0.7);
-    text(renderer, '1980  VECTOR  REMAKE', renderer.width - 12 * u, renderer.height - 14 * u,
-      6 * u, 1, 0.5);
+    text(renderer, 'BATTLEZONE', cx, renderer.height * 0.11, 26 * u, 0, 1);
+    this.renderMenu(renderer, 'SELECT MODE', operations, g.operationIndex,
+      'ARROWS SELECT  ENTER PLAY  K KEYS  O OPTIONS');
 
     /* high scores */
     var scores = g.highScores;
-    var sy = renderer.height * 0.63;
-    text(renderer, 'HIGH  SCORES', cx, sy, 7 * u, 0, 0.85);
+    var sy = renderer.height * 0.75;
+    if (scores.length) text(renderer, 'ARCADE HIGH SCORES', cx, sy, 7 * u, 0, 0.85);
     for (var i = 0; i < Math.min(5, scores.length); i++) {
       var row = scores[i];
-      var yy = sy + (12 + i * 9) * u;
+      var yy = sy + (10 + i * 8) * u;
       text(renderer, String(i + 1) + '.', cx - 62 * u, yy, 6 * u, -1, 0.6);
       text(renderer, row.name, cx - 52 * u, yy, 6 * u, -1, 0.95);
       text(renderer, padString(row.score, 6), cx + 62 * u, yy, 6 * u, 1, 0.95);
     }
-    text(renderer, 'B  OPERATIONS      K  CONTROLS      O  OPTIONS',
-      cx, renderer.height - 30 * u, 5.5 * u, 0, 0.5);
   };
 
   /**

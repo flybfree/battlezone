@@ -978,11 +978,12 @@ describe('screen space', () => {
 
   it('the title lettering fits in landscape and portrait windows', () => {
     const g = freshGame();
+    g.enterTitle();
     const r = g.renderer;
+    r.endFrame = () => {}; // Keep the submitted title geometry available for inspection.
     for (const [width, height] of [[1280, 720], [360, 800]]) {
       r.resize(width, height, 1);
-      r.beginFrame();
-      g.hud.renderTitle(r, g);
+      g.render();
       ok(r.huds.length > 0, 'the title drew lettering');
       for (const segment of r.huds) {
         for (let i = 0; i < segment.n; i++) {
