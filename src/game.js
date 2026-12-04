@@ -1,0 +1,825 @@
+/* Battlezone - game loop, world and state machine.
+ *
+ * The simulation runs on a fixed 60 Hz step so the physics and AI behave the
+ * same on any display; rendering happens once per animation frame.
+ */
+(function (root) {
+  'use strict';
+
+  var BZ = root.BZ || (root.BZ = {});
+  var util = BZ.util;
+  var COLOR = BZ.Renderer.COLOR;
+
+  var STEP = 1 / 60;
+  var MAX_STEPS = 5;
+  var EXTRA_LIFE_EVERY = 10000;
+  var START_LIVES = 4;
+  var STORE_SCORES = 'battlezone.scores';
+  var STORE_OPTIONS = 'battlezone.options';
+
+  var DEFAULT_OPTIONS = {
+    palette: 'green',
+    glow: true,
+    scanlines: true,
+    persistence: 1,
+    sound: true,
+    difficulty: 1,
+    drawDistance: 1,
+    resolution: 1,
+    missileAssist: true,
+  };
+
+  var DRAW_DISTANCES = [420, 700, 1000];
+  var DIFFICULTY_NAMES = ['EASY', 'NORMAL', 'HARD', 'EXPERT'];
+  var PALETTES = ['green', 'amber', 'white', 'color'];
+
+  function store() {
+    try {
+      return root.localStorage || null;
+    } catch (err) {
+      return null; /* file:// origins can refuse this */
+    }
+  }
+
+  function Game(opts) {
+    opts = opts || {};
+    this.canvas = opts.canvas || null;
+    this.options = Object.assign({}, DEFAULT_OPTIONS);
+    this.loadOptions();
+
+    this.renderer = new BZ.Renderer(this.canvas, {
+      palette: this.options.palette,
+      glow: this.options.glow,
+      persistence: [0, 0.22, 0.42][this.options.persistence]
+    });
+    this.audio = new BZ.Audio();
+    this.input = new BZ.Input({ mouseEnabled: true });
+    this.hud = new BZ.Hud();
+    this.effects = new BZ.Effects();
+    this.weapons = new BZ.Weapons({ missileAssist: this.options.missileAssist });
+    this.entities = new BZ.Entities();
+    this.player = new BZ.Player();
+    this.terrain = null;
+
+    this.state = 'title';
+    this.time = 0;
+    this.frameCount = 0;
+    this.fps = 60;
+    this._fpsAccum = 0;
+    this._fpsFrames = 0;
+
+    this.score = 0;
+    this.lives = START_LIVES;
+    this.wave = 1;
+    this.kills = 0;
+    this.shotsFired = 0;
+    this.shotsHit = 0;
+    this.credits = 1;
+    this.nextExtraLife = EXTRA_LIFE_EVERY;
+
+    this.wavePlan = [];
+    this.waveSpawnTimer = 0;
+    this.waveIntroTimer = 0;
+    this.waveBonus = 0;
+    this.difficulty = BZ.Entities.difficulty(1);
+
+    this.highScores = this.loadScores();
+    this.highScore = this.highScores.length ? this.highScores[0].score : 0;
+    this.enteringInitials = false;
+    this.initials = '';
+
+    this.menuIndex = 0;
+    this.menuItems = [];
+    this.paused = false;
+    this.ambient = 1;
+    this.weather = { type: 'clear', intensity: 0, timer: 30 + Math.random() * 40 };
+    this.threat = null;
+    this.lockedTarget = null;
+    this.attractTimer = 0;
+    this.attractYaw = 0;
+    this.lastTime = 0;
+    this.accumulator = 0;
+    this.lastDt = STEP;
+    this.running = false;
+    this.seed = (opts.seed != null ? opts.seed : Math.floor(Math.random() * 1e9)) >>> 0;
+  }
+
+  /* --- persistence ------------------------------------------------------ */
+
+  Game.prototype.loadOptions = function () {
+    var s = store();
+    if (!s) return;
+    try {
+      var raw = s.getItem(STORE_OPTIONS);
+      if (raw) {
+        var saved = JSON.parse(raw);
+        for (var k in DEFAULT_OPTIONS) {
+          if (saved[k] !== undefined) this.options[k] = saved[k];
+        }
+      }
+    } catch (err) { /* ignore corrupt settings */ }
+  };
+
+  Game.prototype.saveOptions = function () {
+    var s = store();
+    if (!s) return;
+    try { s.setItem(STORE_OPTIONS, JSON.stringify(this.options)); } catch (err) { /* full */ }
+  };
+
+  Game.prototype.loadScores = function () {
+    var s = store();
+    var fallback = [
+      { name: 'AAA', score: 12000 }, { name: 'BBB', score: 8000 },
+      { name: 'CCC', score: 5000 }, { name: 'DDD', score: 2500 },
+      { name: 'EEE', score: 1000 }
+    ];
+    if (!s) return fallback;
+    try {
+      var raw = s.getItem(STORE_SCORES);
+      if (!raw) return fallback;
+      var list = JSON.parse(raw);
+      if (!Array.isArray(list) || !list.length) return fallback;
+      return list.slice(0, 8);
+    } catch (err) {
+      return fallback;
+    }
+  };
+
+  Game.prototype.saveScores = function () {
+    var s = store();
+    if (!s) return;
+    try { s.setItem(STORE_SCORES, JSON.stringify(this.highScores)); } catch (err) { /* full */ }
+  };
+
+  /* --- lifecycle -------------------------------------------------------- */
+
+  Game.prototype.boot = function () {
+    this.input.attach(this.canvas);
+    this.buildTerrain(this.seed);
+    this.resize();
+    var self = this;
+    if (root.addEventListener) {
+      root.addEventListener('resize', function () { self.resize(); });
+      root.addEventListener('blur', function () {
+        if (self.state === 'playing') self.setPaused(true);
+      });
+    }
+    this.enterTitle();
+    return this;
+  };
+
+  Game.prototype.buildTerrain = function (seed) {
+    this.terrain = new BZ.Terrain({
+      seed: seed >>> 0,
+      size: 2048,
+      sample: 4,
+      cell: 16
+    });
+  };
+
+  Game.prototype.resize = function () {
+    if (!this.canvas) return;
+    var w = this.canvas.clientWidth || (root.innerWidth || 800);
+    var h = this.canvas.clientHeight || (root.innerHeight || 600);
+    this.renderer.resize(w, h, this.options.resolution);
+  };
+
+  Game.prototype.start = function () {
+    if (this.running) return;
+    this.running = true;
+    this.lastTime = (root.performance && root.performance.now) ? root.performance.now() : Date.now();
+    this.accumulator = 0;
+    var self = this;
+    this._frame = function (ts) {
+      if (!self.running) return;
+      self.frame(ts);
+      if (root.requestAnimationFrame) root.requestAnimationFrame(self._frame);
+    };
+    if (root.requestAnimationFrame) root.requestAnimationFrame(this._frame);
+  };
+
+  Game.prototype.stop = function () { this.running = false; };
+
+  /* --- state transitions ------------------------------------------------ */
+
+  Game.prototype.enterTitle = function () {
+    this.state = 'title';
+    this.attractTimer = 0;
+    this.effects.reset();
+    this.weapons.reset();
+    this.entities.reset();
+    this.player.alive = false;
+    this.player.dead = false;
+    this.player.periscope = false;
+    this.audio.stopEngine();
+    this.renderer.clearHard();
+    this.spawnAttractScene();
+  };
+
+  Game.prototype.spawnAttractScene = function () {
+    /* A few tanks roam around the origin so the title screen has a life of its
+     * own. The player exists but is not drawn and cannot be hit. */
+    this.player.x = 0; this.player.z = 0; this.player.y = this.terrain.heightAt(0, 0);
+    this.player.camera.yaw = 0;
+    this.player.camera.pitch = -0.06;
+    this.player.camera.fov = 62 * util.DEG;
+    var rng = util.makeRandom(this.seed ^ 0x5eed);
+    for (var i = 0; i < 4; i++) {
+      var a = rng() * util.TAU;
+      var d = 90 + rng() * 180;
+      this.entities.spawn(this, rng() < 0.25 ? 'smartTank' : 'tank',
+        Math.cos(a) * d, Math.sin(a) * d, { accuracy: 0.3 });
+    }
+    this.entities.spawn(this, 'saucer', Math.cos(1.2) * 220, Math.sin(1.2) * 220, {});
+  };
+
+  Game.prototype.newGame = function (seed) {
+    this.audio.init();
+    this.audio.resume();
+    this.audio.play('start');
+    if (this.options.sound) this.audio.startEngine();
+
+    this.seed = seed != null ? (seed >>> 0) : Math.floor(Math.random() * 1e9) >>> 0;
+    this.buildTerrain(this.seed);
+    this.effects.reset();
+    this.weapons.reset();
+    this.entities.reset();
+
+    this.score = 0;
+    this.lives = START_LIVES;
+    this.wave = 1;
+    this.kills = 0;
+    this.shotsFired = 0;
+    this.shotsHit = 0;
+    this.nextExtraLife = EXTRA_LIFE_EVERY;
+    this.enteringInitials = false;
+    this.initials = '';
+    this.weather = { type: 'clear', intensity: 0, timer: 45 + Math.random() * 45 };
+
+    this.player = new BZ.Player({
+      tankControls: this.player.tankControls,
+      thirdPerson: this.player.thirdPerson
+    });
+    this.player.reset({ x: 0, z: 0 });
+    this.player.y = this.terrain.heightAt(0, 0);
+    this.player.invulnerable = 3;
+
+    this.state = 'playing';
+    this.paused = false;
+    this.startWave(1);
+    this.hud.say('WAVE 1', 'ENEMY CONTACTS INBOUND', 2.4);
+  };
+
+  Game.prototype.setPaused = function (paused) {
+    this.paused = paused;
+    this.state = paused ? 'paused' : 'playing';
+    if (paused) this.audio.stopEngine();
+    else if (this.options.sound) this.audio.startEngine();
+  };
+
+  Game.prototype.gameOver = function () {
+    this.state = 'gameover';
+    this.audio.stopEngine();
+    this.audio.play('gameover');
+    this.entities.reset();
+    this.weapons.reset();
+    var qualifies = this.score > 0 &&
+      (this.highScores.length < 8 || this.score > this.highScores[this.highScores.length - 1].score);
+    if (qualifies) {
+      this.enteringInitials = true;
+      this.initials = '';
+    } else {
+      this.enteringInitials = false;
+    }
+  };
+
+  Game.prototype.commitScore = function () {
+    var name = (this.initials || '???').toUpperCase().slice(0, 3);
+    while (name.length < 3) name += '-';
+    this.highScores.push({ name: name, score: this.score, wave: this.wave });
+    this.highScores.sort(function (a, b) { return b.score - a.score; });
+    this.highScores = this.highScores.slice(0, 8);
+    this.highScore = this.highScores[0].score;
+    this.saveScores();
+    this.enteringInitials = false;
+    this.audio.play('extra');
+  };
+
+  /* --- waves ------------------------------------------------------------ */
+
+  Game.prototype.startWave = function (n) {
+    this.wave = n;
+    this.wavePlan = BZ.Entities.wavePlan(n);
+    this.difficulty = BZ.Entities.difficulty(n);
+    this.waveIntroTimer = 2.2;
+    this.waveSpawnTimer = 0;
+    this.ambient = (n % 4 === 0) ? 0.72 : 1; /* every fourth wave is a night op */
+    this.hud.say('WAVE ' + n, n % 4 === 0 ? 'NIGHT OPERATION' : 'ENEMY CONTACTS INBOUND', 2.2);
+  };
+
+  Game.prototype.enemiesRemaining = function () {
+    return this.wavePlan.length + this.entities.spawns.length + this.entities.aliveCount();
+  };
+
+  Game.prototype.updateWave = function (dt) {
+    if (this.waveIntroTimer > 0) {
+      this.waveIntroTimer -= dt;
+      return;
+    }
+
+    var diff = this.difficulty;
+    if (this.wavePlan.length &&
+        this.entities.aliveCount() + this.entities.spawns.length < diff.maxAlive) {
+      this.waveSpawnTimer -= dt;
+      if (this.waveSpawnTimer <= 0) {
+        var type = this.wavePlan.shift();
+        var spot = this.entities.pickSpawnPoint(this,
+          type === 'jet' ? 500 : 170, type === 'jet' ? 900 : 470);
+        this.entities.queueSpawn(this, type, spot.x, spot.z, diff.spawnDelay, {
+          accuracy: diff.accuracy
+        });
+        this.waveSpawnTimer = util.randRange(this.entities.rng, 0.5, 1.6);
+      }
+    }
+
+    if (!this.wavePlan.length && !this.entities.spawns.length &&
+        this.entities.aliveCount() === 0) {
+      var acc = this.shotsFired > 0 ? this.shotsHit / this.shotsFired : 0;
+      this.waveBonus = 250 * this.wave + Math.round(acc * 500);
+      this.addScore(this.waveBonus);
+      this.player.missiles = Math.min(BZ.Player.LIMITS.MISSILE_MAX, this.player.missiles + 2);
+      this.player.shells = BZ.Player.LIMITS.SHELL_MAX;
+      this.startWave(this.wave + 1);
+      this.audio.play('extra');
+    }
+  };
+
+  /* --- scoring and damage ----------------------------------------------- */
+
+  Game.prototype.addScore = function (n) {
+    this.score += n;
+    if (this.score >= this.nextExtraLife) {
+      this.nextExtraLife += EXTRA_LIFE_EVERY;
+      this.lives++;
+      this.hud.say('EXTRA  TANK', null, 1.6);
+      this.audio.play('extra');
+    }
+  };
+
+  Game.prototype.damageEntity = function (entity, amount, source, kind) {
+    if (!entity || !entity.alive) return false;
+    entity.hp -= amount;
+    if (entity.hp > 0) {
+      if (this.effects) {
+        this.effects.explosion(entity.x, entity.y + entity.hitHeight, entity.z, {
+          size: 2.5, color: entity.color, shards: 2
+        });
+      }
+      return false;
+    }
+    entity.alive = false;
+    this.kills++;
+    if (source === this.player) this.shotsHit++;
+    this.addScore(entity.score);
+    this.effects.explosion(entity.x, entity.y + entity.hitHeight, entity.z, {
+      size: entity.radius * 1.1, color: entity.color, big: entity.type === 'saucer',
+      shards: entity.type === 'saucer' ? 12 : 8
+    });
+    this.audio.play(entity.type === 'saucer' ? 'bigExplosion' : 'explosion', { size: 1 });
+    this.renderer.shake(entity.type === 'saucer' ? 5 : 3);
+    this.hud.flash = 0.4;
+    return true;
+  };
+
+  Game.prototype.damagePlayer = function (amount, source, kind) {
+    if (!this.player.alive || this.player.dead || this.player.invulnerable > 0) return false;
+    this.player.kill(this, source, kind);
+    this.hud.damageFlash = 1;
+    this.lives--;
+    return true;
+  };
+
+  /**
+   * Single entry point for every detonation: visuals, terrain damage and
+   * area damage to whatever is nearby.
+   */
+  Game.prototype.onExplosion = function (x, y, z, radius, damage, hostile, source, kind) {
+    var big = radius >= 14;
+    this.effects.explosion(x, y, z, {
+      size: radius * 0.55, color: hostile ? COLOR.ENEMY : COLOR.SHELL,
+      big: big, shards: big ? 10 : 6
+    });
+    this.audio.play(big ? 'bigExplosion' : 'explosion', { size: big ? 1.3 : 0.9 });
+
+    if (this.terrain && kind !== 'mine' && radius > 8) {
+      this.terrain.crater(x, z, Math.min(18, radius * 0.8), Math.min(4, radius * 0.16));
+    }
+
+    /* Direct area damage: anything inside the blast takes a scaled hit. */
+    var hits = this.weapons.damageInRadius(this, x, y, z, radius, damage, hostile, source);
+    for (var i = 0; i < hits.length; i++) {
+      var h = hits[i];
+      if (h.what === 'player') {
+        this.damagePlayer(damage * h.falloff, source, kind);
+      } else {
+        /* Tanks die to one good shell; splash is generous so near misses count. */
+        this.damageEntity(h.entity, Math.max(1, damage * h.falloff), source, kind);
+      }
+    }
+    /* Pop enemy guided weapons caught in the blast. */
+    if (!hostile) this.weapons.damageNearby(this, x, y, z, radius * 0.9, true);
+  };
+
+  /* --- per step --------------------------------------------------------- */
+
+  Game.prototype.step = function (dt) {
+    this.time += dt;
+    this.input.update();
+
+    switch (this.state) {
+      case 'title':
+        this.stepAttract(dt);
+        break;
+      case 'playing':
+        this.stepPlaying(dt);
+        break;
+      case 'paused':
+        this.hud.update(dt);
+        this.handleGlobalKeys();
+        break;
+      case 'options':
+        this.hud.update(dt);
+        this.handleMenuInput();
+        this.handleGlobalKeys();
+        break;
+      case 'help':
+        this.hud.update(dt);
+        this.handleGlobalKeys();
+        break;
+      case 'gameover':
+        this.effects.update(dt, this.terrain);
+        this.hud.update(dt);
+        this.stepGameOver();
+        break;
+    }
+    this.input.endStep();
+  };
+
+  var ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+  Game.prototype.stepGameOver = function () {
+    var i = this.input;
+    if (this.enteringInitials) {
+      var slot = this.initials.length;
+      if (i.pressed('left') && slot > 0) this.initials = this.initials.slice(0, -1);
+      if (i.pressed('right') && slot < 3) this.initials += 'A';
+      if (i.pressed('up')) {
+        var c = ALPHABET.indexOf(this.initials.charAt(slot - 1));
+        this.initials = this.initials.slice(0, slot - 1) +
+          ALPHABET.charAt((c + 1) % ALPHABET.length);
+        this.audio.play('ui');
+      }
+      if (i.pressed('down')) {
+        var d = ALPHABET.indexOf(this.initials.charAt(slot - 1));
+        this.initials = this.initials.slice(0, slot - 1) +
+          ALPHABET.charAt((d + ALPHABET.length - 1) % ALPHABET.length);
+        this.audio.play('ui');
+      }
+      if (i.pressed('start') || i.pressed('fire')) {
+        if (this.initials.length >= 3) this.commitScore();
+        else this.enterTitle();
+      }
+      return;
+    }
+    if (i.pressed('start') || i.pressed('fire') || i.pressed('restart')) {
+      this.newGame();
+      return;
+    }
+    if (i.pressed('pause')) this.enterTitle();
+    this.handleGlobalKeys();
+  };
+
+  Game.prototype.stepAttract = function (dt) {
+    this.attractTimer += dt;
+    this.attractYaw += dt * 0.055;
+    var r = 150;
+    var cam = this.player.camera;
+    cam.x = Math.cos(this.attractYaw) * r;
+    cam.z = Math.sin(this.attractYaw) * r;
+    cam.y = this.terrain.heightAt(cam.x, cam.z) + 26;
+    cam.yaw = util.wrapAngle(this.attractYaw + Math.PI / 2);
+    cam.pitch = -0.1;
+    cam.fov = 62 * util.DEG;
+
+    this.entities.update(dt, this);
+    this.weapons.update(dt, this);
+    this.effects.update(dt, this.terrain);
+    this.hud.update(dt);
+
+    if (this.entities.aliveCount() < 5 && this.attractTimer > 4) {
+      this.attractTimer = 0;
+      var a = Math.random() * util.TAU;
+      this.entities.spawn(this, Math.random() < 0.2 ? 'saucer' : 'tank',
+        cam.x + Math.cos(a) * 220, cam.z + Math.sin(a) * 220, { accuracy: 0.25 });
+    }
+
+    if (this.input.pressed('start') || this.input.pressed('fire')) {
+      this.newGame();
+    }
+    this.handleGlobalKeys();
+  };
+
+  Game.prototype.stepPlaying = function (dt) {
+    this.player.update(dt, this, this.input);
+    this.entities.update(dt, this);
+    this.weapons.update(dt, this);
+    this.effects.update(dt, this.terrain);
+    this.hud.update(dt);
+    this.updateWeather(dt);
+    this.updateWave(dt);
+    this.updateThreat();
+    this.updateLockTarget();
+    this.audio.updateEngine({ throttle: this.player.throttle, speed: this.player.speed });
+
+    if (this.player.dead && this.player.respawnTimer <= 0) {
+      if (this.lives <= 0) {
+        this.gameOver();
+      } else {
+        /* Respawn away from the worst of the fighting. */
+        var spot = this.entities.pickSpawnPoint(this, 120, 260);
+        this.player.respawn(spot);
+        this.player.y = this.terrain.heightAt(spot.x, spot.z);
+        this.hud.say('READY', null, 1.4);
+      }
+    }
+    this.handleGlobalKeys();
+  };
+
+  Game.prototype.handleGlobalKeys = function () {
+    var i = this.input;
+    if (i.pressed('pause')) {
+      if (this.state === 'playing') this.setPaused(true);
+      else if (this.state === 'paused') this.setPaused(false);
+      else if (this.state === 'options' || this.state === 'help') this.state = 'playing';
+      else if (this.state === 'title') this.enterTitle();
+    }
+    if (i.pressed('options')) {
+      if (this.state === 'options') this.state = this.paused ? 'paused' : 'playing';
+      else if (this.state === 'playing' || this.state === 'paused' || this.state === 'title') {
+        this.state = 'options';
+        this.menuIndex = 0;
+        this.audio.play('ui');
+      }
+    }
+    if (i.pressed('help')) {
+      this.state = this.state === 'help' ? (this.paused ? 'paused' : 'playing') : 'help';
+    }
+    if (i.pressed('mute')) {
+      this.options.sound = !this.options.sound;
+      this.audio.setMuted(!this.options.sound);
+      if (this.options.sound) this.audio.startEngine();
+      else this.audio.stopEngine();
+      this.saveOptions();
+    }
+    if (i.pressed('palette')) {
+      var idx = PALETTES.indexOf(this.options.palette);
+      this.options.palette = PALETTES[(idx + 1) % PALETTES.length];
+      this.renderer.setPalette(this.options.palette);
+      this.saveOptions();
+      this.audio.play('ui');
+    }
+    if (i.pressed('view')) {
+      this.player.thirdPerson = !this.player.thirdPerson;
+      this.audio.play('ui');
+    }
+    if (i.pressed('controls')) {
+      this.player.tankControls = !this.player.tankControls;
+      this.audio.play('ui');
+      this.hud.say(this.player.tankControls ? 'TANK  LEVERS' : 'MODERN  CONTROLS', null, 1.2);
+    }
+    if (i.pressed('restart') && (this.state === 'paused' || this.state === 'gameover')) {
+      this.newGame();
+    }
+  };
+
+  Game.prototype.updateWeather = function (dt) {
+    var w = this.weather;
+    w.timer -= dt;
+    if (w.timer <= 0) {
+      if (w.type === 'clear') {
+        w.type = 'sandstorm';
+        w.timer = 18 + Math.random() * 22;
+        this.hud.say('SANDSTORM', 'VISIBILITY  REDUCED', 2.5);
+      } else {
+        w.type = 'clear';
+        w.timer = 50 + Math.random() * 60;
+      }
+    }
+    var target = w.type === 'sandstorm' ? 1 : 0;
+    w.intensity = util.approach(w.intensity, target, 0.6, dt);
+  };
+
+  Game.prototype.updateThreat = function () {
+    var t = this.weapons.nearestThreat(this);
+    if (!t) { this.threat = null; return; }
+    var dx = t.projectile.x - this.player.x;
+    var dz = t.projectile.z - this.player.z;
+    var bearing = Math.atan2(dx, dz);
+    this.threat = {
+      distance: t.distance,
+      angle: util.wrapAngle(bearing - this.player.camera.yaw),
+      projectile: t.projectile
+    };
+    if (t.distance < 260) this.audio.warnAt(this.time, 0.45);
+  };
+
+  /* What the crosshair is currently on, for the lock bracket. */
+  Game.prototype.updateLockTarget = function () {
+    var cam = this.player.camera;
+    var dir = util.dirFromYawPitch(cam.yaw, cam.pitch);
+    var best = null, bestDot = Math.cos(0.1);
+    var list = this.entities.list;
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
+      if (!e.alive || !e.lockable) continue;
+      var dx = e.x - cam.x, dy = e.y + e.hitHeight - cam.y, dz = e.z - cam.z;
+      var d = Math.hypot(dx, dy, dz);
+      if (d < 1) continue;
+      var dot = (dx * dir.x + dy * dir.y + dz * dir.z) / d;
+      if (dot > bestDot) { bestDot = dot; best = e; }
+    }
+    this.lockedTarget = best;
+    if (best) {
+      var p = this._proj || (this._proj = { x: 0, y: 0, z: 0, visible: false });
+      this.renderer.project(best.x, best.y + best.hitHeight, best.z, p);
+      best.screen = p.visible ? { x: p.x, y: p.y, depth: p.z } : null;
+    }
+  };
+
+  /* --- rendering -------------------------------------------------------- */
+
+  Game.prototype.render = function () {
+    var r = this.renderer;
+    var cam = this.player.camera;
+
+    /* Weather and options bend the view. */
+    var base = DRAW_DISTANCES[util.clamp(this.options.drawDistance | 0, 0, 2)];
+    r.drawDistance = base * (1 - this.weather.intensity * 0.55);
+    r.fogStart = 0.55 - this.weather.intensity * 0.3;
+
+    r.setCamera(cam);
+    r.beginFrame();
+
+    if (this.terrain) {
+      this.terrain.render(r, { intensity: this.ambient });
+      this.terrain.renderBoundary(r);
+    }
+    this.entities.render(r);
+    this.weapons.render(r);
+    this.effects.render(r);
+    this.player.render(r, this);
+
+    if (this.weather.intensity > 0.05) this.renderWeather(r);
+
+    /* HUD layer. */
+    if (this.state === 'title') {
+      this.hud.renderTitle(r, this);
+    } else if (this.state === 'options') {
+      this.hud.renderStatus(r, this);
+      this.hud.renderMenu(r, 'OPTIONS', this.buildMenu(), this.menuIndex,
+        'UP/DOWN  SELECT      LEFT/RIGHT  CHANGE      O  BACK');
+    } else if (this.state === 'help') {
+      this.hud.renderHelp(r, this);
+    } else if (this.state === 'gameover') {
+      this.hud.renderGameOver(r, this);
+    } else {
+      this.hud.renderStatus(r, this);
+      this.hud.renderRadar(r, this);
+      this.hud.renderCrosshair(r, this);
+      this.hud.renderPeriscope(r, this);
+      this.hud.renderMessages(r, this);
+      this.hud.renderWaveIntro(r, this);
+      if (this.state === 'paused') this.hud.renderPaused(r, this);
+    }
+
+    r.updateShake(this.lastDt || STEP);
+    r.endFrame();
+  };
+
+  Game.prototype.renderWeather = function (r) {
+    /* Wind streaks: cheap, and they sell the storm more than fog alone. */
+    var n = Math.round(40 * this.weather.intensity);
+    var u = r.height / 240;
+    var t = this.time * 6;
+    for (var i = 0; i < n; i++) {
+      var seed = i * 977.31;
+      var x = ((Math.sin(seed) * 0.5 + 0.5) * 1.4 - 0.2) * r.width + Math.sin(t + i) * 40 * u;
+      var y = ((Math.cos(seed * 1.7) * 0.5 + 0.5)) * r.height;
+      var len = (6 + (i % 5) * 3) * u;
+      r.pushHudSeg(x, y, x - len * 1.6, y + len * 0.35, {
+        color: COLOR.TERRAIN, intensity: 0.18 * this.weather.intensity
+      });
+    }
+  };
+
+  /* --- options menu ----------------------------------------------------- */
+
+  Game.prototype.buildMenu = function () {
+    var o = this.options;
+    return [
+      { label: 'DIFFICULTY', value: DIFFICULTY_NAMES[util.clamp(o.difficulty, 0, 3)] },
+      { label: 'PHOSPHOR', value: String(o.palette).toUpperCase() },
+      { label: 'GLOW', value: o.glow ? 'ON' : 'OFF' },
+      { label: 'SCANLINES', value: o.scanlines ? 'ON' : 'OFF' },
+      { label: 'PERSISTENCE', value: ['OFF', 'LOW', 'HIGH'][util.clamp(o.persistence, 0, 2)] },
+      { label: 'SOUND', value: o.sound ? 'ON' : 'OFF' },
+      { label: 'MISSILE ASSIST', value: o.missileAssist ? 'ON' : 'OFF' },
+      { label: 'VIEW DISTANCE', value: ['NEAR', 'MID', 'FAR'][util.clamp(o.drawDistance, 0, 2)] },
+      { label: 'RESOLUTION', value: ['ECONOMY', 'BALANCED', 'FULL'][util.clamp(Math.round(o.resolution * 2) - 1, 0, 2)] }
+    ];
+  };
+
+  Game.prototype.moveMenu = function (delta) {
+    var n = this.buildMenu().length;
+    this.menuIndex = (this.menuIndex + delta + n) % n;
+    this.audio.play('ui');
+  };
+
+  Game.prototype.adjustMenu = function (delta) {
+    var o = this.options;
+    switch (this.menuIndex) {
+      case 0: o.difficulty = util.clamp(o.difficulty + delta, 0, 3);
+        this.difficulty = BZ.Entities.difficulty(this.wave + o.difficulty - 1); break;
+      case 1: {
+        var i = PALETTES.indexOf(o.palette);
+        o.palette = PALETTES[util.clamp((i + delta + PALETTES.length) % PALETTES.length, 0, 3)];
+        this.renderer.setPalette(o.palette);
+        break;
+      }
+      case 2: o.glow = !o.glow; this.renderer.glowEnabled = o.glow; break;
+      case 3: o.scanlines = !o.scanlines; this.applyScanlines(); break;
+      case 4: o.persistence = util.clamp(o.persistence + delta, 0, 2);
+        this.renderer.persistence = [0, 0.22, 0.42][o.persistence]; break;
+      case 5: o.sound = !o.sound; this.audio.setMuted(!o.sound);
+        if (o.sound) this.audio.startEngine(); else this.audio.stopEngine(); break;
+      case 6: o.missileAssist = !o.missileAssist; this.weapons.missileAssist = o.missileAssist; break;
+      case 7: o.drawDistance = util.clamp(o.drawDistance + delta, 0, 2); break;
+      case 8: o.resolution = util.clamp(o.resolution + delta * 0.25, 0.5, 1);
+        this.resize(); break;
+    }
+    this.audio.play('ui');
+    this.saveOptions();
+  };
+
+  Game.prototype.applyScanlines = function () {
+    if (!this.canvas || !this.canvas.parentElement) return;
+    var overlay = root.document && root.document.getElementById('crt');
+    if (overlay) overlay.style.opacity = this.options.scanlines ? '1' : '0';
+  };
+
+  /* --- main loop -------------------------------------------------------- */
+
+  Game.prototype.frame = function (ts) {
+    var now = ts || ((root.performance && root.performance.now) ? root.performance.now() : Date.now());
+    var dt = (now - this.lastTime) / 1000;
+    this.lastTime = now;
+    if (!(dt > 0) || dt > 0.5) dt = STEP;
+    this.lastDt = dt;
+
+    this._fpsAccum += dt;
+    this._fpsFrames++;
+    if (this._fpsAccum >= 0.5) {
+      this.fps = this._fpsFrames / this._fpsAccum;
+      this._fpsAccum = 0;
+      this._fpsFrames = 0;
+    }
+
+    this.accumulator += dt;
+    var steps = 0;
+    while (this.accumulator >= STEP && steps < MAX_STEPS) {
+      this.step(STEP);
+      this.accumulator -= STEP;
+      steps++;
+    }
+    if (steps >= MAX_STEPS) this.accumulator = 0;
+
+    this.render();
+    this.input.endFrame();
+    this.frameCount++;
+  };
+
+  /* Menu navigation uses the dedicated up/down/left/right actions only: the
+   * same arrows also drive the turret, and reading both would fire twice. */
+  Game.prototype.handleMenuInput = function () {
+    if (this.state !== 'options') return;
+    var i = this.input;
+    if (i.pressed('up')) this.moveMenu(-1);
+    if (i.pressed('down')) this.moveMenu(1);
+    if (i.pressed('left')) this.adjustMenu(-1);
+    if (i.pressed('right')) this.adjustMenu(1);
+  };
+
+  BZ.Game = Game;
+  BZ.Game.DEFAULT_OPTIONS = DEFAULT_OPTIONS;
+  BZ.Game.STEP = STEP;
+})(typeof globalThis !== 'undefined' ? globalThis : this);

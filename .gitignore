@@ -1,0 +1,14 @@
+# Local toolchain: the Deno binary the tests run under (~130 MB, not ours to ship).
+.tools/
+
+# Python bytecode from tools/serve.py
+__pycache__/
+*.py[cod]
+
+# Editors and OS junk
+*.swp
+*~
+.DS_Store
+.idea/
+.vscode/
+*.log
