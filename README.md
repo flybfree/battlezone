@@ -87,8 +87,9 @@ Blasts do area damage, crater the terrain, and can pop an incoming missile out
 of the sky.
 
 **World.** A seeded heightmap with rolling hills, a flattened centre and a
-rimmed edge, rendered as LOD rings that thin out with distance. Terrain
-deforms under explosions and stays deformed. Random sandstorms cut visibility.
+rimmed edge, rendered as LOD rings that thin out with distance. Bunkers,
+barriers, and blocks give tanks solid cover from direct fire and nearby blasts.
+Terrain deforms under explosions and stays deformed. Random sandstorms cut visibility.
 Every fourth wave is a night operation.
 
 **Feel.** Logarithmic depth bands batch thousands of lines into a few hundred
@@ -110,7 +111,7 @@ distance and resolution.
 | `src/util.js` | Math, seeded RNG, value noise, easing |
 | `src/vector-font.js` | Stroke font: letters as polylines |
 | `src/renderer.js` | Wireframe pipeline, hidden lines, bloom, persistence |
-| `src/terrain.js` | Heightmap, LOD rings, craters |
+| `src/terrain.js` | Heightmap, LOD rings, craters, battlefield structures |
 | `src/meshes.js` | Vertex/edge/face definitions for every object |
 | `src/audio.js` | Synthesised sound effects and the engine voice |
 | `src/input.js` | Keyboard, mouse, pointer lock, rebinding |

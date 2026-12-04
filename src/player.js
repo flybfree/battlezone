@@ -156,8 +156,17 @@
 
     this.vx = dir.x * this.speed;
     this.vz = dir.z * this.speed;
-    this.x += this.vx * dt;
-    this.z += this.vz * dt;
+    var startX = this.x, startZ = this.z;
+    if (terrain) {
+      if (terrain.moveGround(this, this.vx * dt, this.vz * dt, 5)) {
+        this.vx = (this.x - startX) / dt;
+        this.vz = (this.z - startZ) / dt;
+        if (this.vx === 0 && this.vz === 0) this.speed = 0;
+      }
+    } else {
+      this.x += this.vx * dt;
+      this.z += this.vz * dt;
+    }
     this.engineLoad = util.clamp(Math.abs(this.throttle) * 0.6 + Math.abs(this.speed) / MAX_FORWARD * 0.4, 0, 1);
 
     if (terrain) {
@@ -269,7 +278,7 @@
     });
     if (!shell) return false;
     if (world.weaponStats) world.weaponStats.shell.fired++;
-    if (world.effects) world.effects.muzzle(m.x, m.y, m.z, m.yaw, m.pitch, BZ.Renderer.COLOR.SHELL);
+    if (world.effects) world.effects.muzzle(shell.x, shell.y, shell.z, m.yaw, m.pitch, BZ.Renderer.COLOR.SHELL);
     this.shells--;
     this.cannonCooldown = CANNON_COOLDOWN;
     this.recoil = 1;

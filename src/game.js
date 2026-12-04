@@ -231,7 +231,8 @@
       seed: seed >>> 0,
       size: 2048,
       sample: 4,
-      cell: 16
+      cell: 16,
+      structures: true
     });
   };
 
@@ -647,7 +648,7 @@
     });
     this.audio.play(big ? 'bigExplosion' : 'explosion', { size: big ? 1.3 : 0.9 });
 
-    if (this.terrain && kind !== 'mine' && radius > 8) {
+    if (this.terrain && kind !== 'mine' && radius > 8 && !(projectile && projectile.structureHit)) {
       this.terrain.crater(x, z, Math.min(18, radius * 0.8), Math.min(4, radius * 0.16));
     }
 
@@ -1005,6 +1006,7 @@
     if (this.terrain) {
       this.terrain.render(r, { intensity: this.ambient });
       this.terrain.renderBoundary(r);
+      this.terrain.renderStructures(r, this.ambient);
     }
     this.entities.render(r);
     this.weapons.render(r);

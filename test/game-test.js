@@ -670,6 +670,50 @@ describe('operations and weapon feedback', () => {
   });
 });
 
+describe('battlefield structures', () => {
+  it('places visible bunkers and obstacles consistently with a clear starting lane', () => {
+    const g = newGame();
+    g.newGame();
+    const terrain = g.terrain;
+    const positions = () => g.terrain.structures.map(item => [item.kind, item.x, item.z]);
+    const first = positions();
+    ok(first.length > 3 && first.some(item => item[0] === 'bunker'));
+    ok(!terrain.blocksGround(0, 0, 5));
+    g.renderer.setCamera({ x: 0, y: 3, z: 0, yaw: 0, pitch: 0, fov: 60 * U.DEG });
+    g.renderer.beginFrame();
+    terrain.renderStructures(g.renderer, 1);
+    ok(g.renderer.bands.some(band => band.lines.some(list => list.length > 0)), 'structures draw wireframe edges');
+    g.newGame();
+    eq(JSON.stringify(positions()), JSON.stringify(first));
+  });
+
+  it('stops tanks and projectiles while leaving a path above the roof', () => {
+    const g = newGame();
+    g.newGame();
+    const terrain = g.terrain;
+    terrain.addStructure('bunker', 0, 24, 1);
+    const pos = { x: 0, z: 10 };
+    ok(terrain.moveGround(pos, 1, 2, 5), 'ground collision blocks forward motion');
+    eq(pos.x, 1, 'ground collision allows sliding along the wall');
+    eq(pos.z, 10);
+    ok(terrain.traceStructures(0, 2, 0, 0, 2, 40) !== null);
+    eq(terrain.traceStructures(0, 18, 0, 0, 18, 40), null);
+
+    hold(g, 'KeyW', true);
+    for (let i = 0; i < 90; i++) g.step(DT);
+    ok(g.player.z > 9 && g.player.z <= 11, 'the player stops at the bunker');
+    const target = g.entities.spawn(g, 'tank', 0, 36, { practice: {}, hp: 300 });
+    g.player.fireMissile(g);
+    const missile = g.weapons.list.find(p => p.type === 'missile');
+    ok(missile && missile.z < 16, 'the launch point stays in front of the wall');
+    g.weapons.update(0.1, g);
+    ok(!missile.active && missile.structureHit, 'the projectile hits cover');
+    eq(target.hp, 300, 'the target behind cover is unharmed');
+    const splashTargets = g.weapons.damageInRadius(g, 0, 2, 15, 30, 100, false, g.player);
+    ok(!splashTargets.some(hit => hit.entity === target), 'the bunker blocks in-range splash damage');
+  });
+});
+
 describe('whole game soak', () => {
   it('survives two minutes of play with no NaN and no runaway pools', () => {
     const g = newGame(4242);

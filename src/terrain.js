@@ -33,8 +33,112 @@
     this.n = Math.floor(this.size / this.sample) + 1;
     this.heights = new Float32Array(this.n * this.n);
     this.maxHeight = 0;
+    this.structures = [];
     this.generate();
+    if (opts.structures) this.placeStructures();
   }
+
+  /* Each piece uses the same dimensions for rendering and collision. Local
+   * boxes are [x offset, base height, z offset, width, height, depth]. */
+  var STRUCTURE_PARTS = {
+    bunker: [[0, 0, 0, 24, 7, 16], [0, 7, 0, 17, 3, 11]],
+    barrier: [[0, 0, 0, 16, 4, 5]],
+    block: [[0, 0, 0, 8, 7, 8]]
+  };
+
+  Terrain.prototype.addStructure = function (kind, x, z, scale) {
+    var parts = STRUCTURE_PARTS[kind];
+    var ground = this.heightAt(x, z);
+    var mesh = new BZ.Mesh();
+    var boxes = parts.map(function (part) {
+      var cx = x + part[0] * scale, cz = z + part[2] * scale;
+      var hw = part[3] * scale / 2, hd = part[5] * scale / 2;
+      var bottom = ground + (part[1] ? part[1] * scale : -3);
+      var top = ground + (part[1] + part[4]) * scale;
+      mesh.box(cx - x, (bottom + top) / 2 - ground, cz - z, hw * 2, top - bottom, hd * 2);
+      return { min: [cx - hw, bottom, cz - hd], max: [cx + hw, top, cz + hd] };
+    });
+    var structure = { kind: kind, x: x, y: ground, z: z, boxes: boxes, mesh: mesh.finalize() };
+    this.structures.push(structure);
+    return structure;
+  };
+
+  Terrain.prototype.placeStructures = function () {
+    var rng = util.makeRandom(this.seed ^ 0x54d7);
+    var kinds = ['bunker', 'barrier', 'block'];
+    /* Keep the starting lane and scripted objectives clear. Put recognizable
+     * structures either side of the initial view. */
+    this.addStructure('bunker', -53, 115, 1);
+    this.addStructure('barrier', 48, 123, 1.15);
+    this.addStructure('block', 72, 106, 0.8);
+    var limit = this.half - 100;
+    for (var i = 0; i < 140 && this.structures.length < 44; i++) {
+      var x = util.randRange(rng, -limit, limit), z = util.randRange(rng, -limit, limit);
+      if (Math.abs(x) < 135 && z > -60 && z < 490) continue;
+      var slopeX = Math.abs(this.heightAt(x + 10, z) - this.heightAt(x - 10, z));
+      var slopeZ = Math.abs(this.heightAt(x, z + 10) - this.heightAt(x, z - 10));
+      if (slopeX > 4 || slopeZ > 4 || this.blocksGround(x, z, 34)) continue;
+      this.addStructure(kinds[Math.floor(rng() * kinds.length)], x, z, util.randRange(rng, 0.7, 1.4));
+    }
+  };
+
+  Terrain.prototype.blocksGround = function (x, z, clearance) {
+    for (var i = 0; i < this.structures.length; i++) {
+      var box = this.structures[i].boxes[0];
+      if (x > box.min[0] - clearance && x < box.max[0] + clearance &&
+          z > box.min[2] - clearance && z < box.max[2] + clearance) return true;
+    }
+    return false;
+  };
+
+  /* Ground movers take one axis at a time, so a glancing collision slides
+   * along the wall instead of stopping both components of motion. */
+  Terrain.prototype.moveGround = function (pos, dx, dz, clearance) {
+    var x = pos.x, z = pos.z;
+    if (!this.blocksGround(x + dx, z, clearance)) pos.x += dx;
+    if (!this.blocksGround(pos.x, z + dz, clearance)) pos.z += dz;
+    return (dx !== 0 && pos.x === x) || (dz !== 0 && pos.z === z);
+  };
+
+  function intersectBox(box, origin, delta, limit) {
+    var enter = 0, exit = limit;
+    for (var axis = 0; axis < 3; axis++) {
+      if (Math.abs(delta[axis]) < 1e-9) {
+        if (origin[axis] < box.min[axis] || origin[axis] > box.max[axis]) return null;
+      } else {
+        var a = (box.min[axis] - origin[axis]) / delta[axis];
+        var b = (box.max[axis] - origin[axis]) / delta[axis];
+        enter = Math.max(enter, Math.min(a, b));
+        exit = Math.min(exit, Math.max(a, b));
+        if (enter > exit) return null;
+      }
+    }
+    return enter;
+  }
+
+  Terrain.prototype.traceStructures = function (ax, ay, az, bx, by, bz) {
+    var start = [ax, ay, az], delta = [bx - ax, by - ay, bz - az];
+    var nearest = null;
+    for (var i = 0; i < this.structures.length; i++) {
+      var boxes = this.structures[i].boxes;
+      for (var j = 0; j < boxes.length; j++) {
+        var hit = intersectBox(boxes[j], start, delta, nearest === null ? 1 : nearest);
+        if (hit !== null) nearest = hit;
+      }
+    }
+    return nearest;
+  };
+
+  Terrain.prototype.renderStructures = function (renderer, intensity) {
+    var opts = { color: BZ.Renderer.COLOR.TERRAIN, intensity: intensity };
+    var range = renderer.drawDistance + 28;
+    for (var i = 0; i < this.structures.length; i++) {
+      var item = this.structures[i];
+      if (Math.hypot(item.x - renderer.camera.x, item.z - renderer.camera.z) <= range) {
+        BZ.drawMesh(renderer, item.mesh, item, opts);
+      }
+    }
+  };
 
   Terrain.prototype.generate = function () {
     var rng = util.makeRandom(this.seed);

@@ -191,6 +191,7 @@
   /* Terrain occlusion test used before an enemy commits to a shot. */
   function hasLineOfSight(terrain, ax, ay, az, bx, by, bz) {
     if (!terrain) return true;
+    if (terrain.traceStructures && terrain.traceStructures(ax, ay, az, bx, by, bz) !== null) return false;
     var dx = bx - ax, dy = by - ay, dz = bz - az;
     var dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
     var steps = Math.min(28, Math.max(4, Math.floor(dist / 14)));
@@ -332,8 +333,15 @@
     var d = util.dirFromYawPitch(e.yaw, 0);
     e.vx = d.x * e.speedNow;
     e.vz = d.z * e.speedNow;
-    e.x += e.vx * dt;
-    e.z += e.vz * dt;
+    if (world.terrain) {
+      if (world.terrain.moveGround(e, e.vx * dt, e.vz * dt, 5)) {
+        e.yaw = util.wrapAngle(e.yaw + e.orbit * 4 * dt);
+        e.speedNow *= 0.7;
+      }
+    } else {
+      e.x += e.vx * dt;
+      e.z += e.vz * dt;
+    }
     if (world.terrain) {
       var ground = world.terrain.heightAt(e.x, e.z);
       /* Climb rates are limited so tanks cannot scale sheer faces. */
@@ -555,7 +563,7 @@
       var d = util.randRange(this.rng, minDist || 150, maxDist || 460);
       var x = util.clamp(px + Math.cos(a) * d, -lim, lim);
       var z = util.clamp(pz + Math.sin(a) * d, -lim, lim);
-      if (!terrain || terrain.isInside(x, z, 60)) return { x: x, z: z };
+      if (!terrain || (terrain.isInside(x, z, 60) && !terrain.blocksGround(x, z, 8))) return { x: x, z: z };
     }
     return { x: util.clamp(px + (this.rng() * 2 - 1) * 300, -lim, lim),
       z: util.clamp(pz + (this.rng() * 2 - 1) * 300, -lim, lim) };

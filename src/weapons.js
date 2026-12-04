@@ -91,6 +91,19 @@
     p.type = o.type || 'shell';
     p.spec = spec;
     p.x = p.px = o.x; p.y = p.py = o.y; p.z = p.pz = o.z;
+    if (world && world.terrain && o.owner &&
+        (p.type === 'shell' || p.type === 'missile' || p.type === 'homing')) {
+      var owner = o.owner;
+      var mountY = owner.y + 2.4;
+      var muzzleHit = world.terrain.traceStructures(owner.x, mountY, owner.z, p.x, p.y, p.z);
+      if (muzzleHit !== null) {
+        /* Keep a barrel extending through cover from spawning rounds beyond it. */
+        var reach = Math.max(0, muzzleHit - 0.01);
+        p.x = p.px = util.lerp(owner.x, p.x, reach);
+        p.y = p.py = util.lerp(mountY, p.y, reach);
+        p.z = p.pz = util.lerp(owner.z, p.z, reach);
+      }
+    }
 
     if (o.vx != null) {
       p.vx = o.vx; p.vy = o.vy; p.vz = o.vz;
@@ -106,6 +119,7 @@
     p.aimPitch = o.pitch;
     p.lock = !!o.lock;
     p.directHit = false;
+    p.structureHit = false;
     p.spin = 0;
     if (world && world.effects) world.effects.smokePuff(p.x, p.y, p.z, spec.color);
     return p;
@@ -149,7 +163,11 @@
       var d = Math.sqrt(dx * dx + dy * dy + dz * dz);
       if (d < 1e-3) continue;
       var dot = (dx * dir.x + dy * dir.y + dz * dir.z) / d;
-      if (dot > bestDot) { bestDot = dot; best = e; }
+      if (dot > bestDot && (!world.terrain ||
+          world.terrain.traceStructures(x, y, z, e.x, e.y + e.hitHeight, e.z) === null)) {
+        bestDot = dot;
+        best = e;
+      }
     }
     return best;
   };
@@ -250,6 +268,17 @@
       p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
       p.spin += dt * 12;
 
+      var structureHit = terrain ? terrain.traceStructures(p.px, p.py, p.pz, p.x, p.y, p.z) : null;
+      if (structureHit !== null) {
+        var impact = Math.max(0, structureHit - 0.001);
+        p.x = util.lerp(p.px, p.x, impact);
+        p.y = util.lerp(p.py, p.y, impact);
+        p.z = util.lerp(p.pz, p.z, impact);
+        p.structureHit = true;
+        this._explode(world, p);
+        continue;
+      }
+
       /* --- smoke trail for guided weapons --- */
       if (spec.accel && world.effects && p.age > 0.05) {
         p.smoke -= dt;
@@ -333,11 +362,14 @@
   /* Blast damage from an explosion, used by the world's onExplosion handler. */
   Weapons.prototype.damageInRadius = function (world, x, y, z, radius, damage, hostile, source) {
     var hits = [];
+    var terrain = world.terrain;
     if (hostile) {
       var player = world.player;
       if (player && player.alive) {
         var pd = Math.hypot(player.x - x, player.y + 1.4 - y, player.z - z);
-        if (pd < radius) hits.push({ what: 'player', falloff: 1 - pd / radius });
+        if (pd < radius && (!terrain || terrain.traceStructures(x, y, z, player.x, player.y + 1.4, player.z) === null)) {
+          hits.push({ what: 'player', falloff: 1 - pd / radius });
+        }
       }
     }
     if (world.entities) {
@@ -348,7 +380,9 @@
         if (hostile && e.friendly) continue;
         if (!hostile && e.friendly) continue;
         var d = Math.hypot(e.x - x, e.y + e.hitHeight - y, e.z - z);
-        if (d < radius) hits.push({ what: 'entity', entity: e, falloff: 1 - d / radius });
+        if (d < radius && (!terrain || terrain.traceStructures(x, y, z, e.x, e.y + e.hitHeight, e.z) === null)) {
+          hits.push({ what: 'entity', entity: e, falloff: 1 - d / radius });
+        }
       }
     }
     return hits;
