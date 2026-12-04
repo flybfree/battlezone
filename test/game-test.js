@@ -783,6 +783,20 @@ describe('packaging', () => {
     ok(html.indexOf('http://') < 0 && html.indexOf('https://') < 0, 'no remote assets');
   });
 
+  it('the page gives the canvas an explicit CSS box', async () => {
+    const html = await Deno.readTextFile(new URL('../index.html', import.meta.url));
+    const rule = /#stage\s*\{[^}]*\}/.exec(html);
+    ok(rule, 'a #stage rule exists');
+    /* A canvas is a replaced element, so `position: fixed; inset: 0` does not
+     * stretch it the way it stretches a div: without a stated width and height
+     * it keeps the intrinsic size of its attributes and sits in the top-left
+     * corner of the window. Game.resize() now fits the box from the window as
+     * well, but the declarative size is what keeps the very first frame - the
+     * one before any script has run - the right shape. */
+    ok(/width:\s*100%/.test(rule[0]), '#stage must state its css width');
+    ok(/height:\s*100%/.test(rule[0]), '#stage must state its css height');
+  });
+
   it('no module reaches for a browser global it was not handed', async () => {
     const source = await readAll();
     /* Everything must come from the root object the IIFE is given. */

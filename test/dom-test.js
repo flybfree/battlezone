@@ -42,14 +42,48 @@ function makeCtx(canvas) {
   return ctx;
 }
 
+/* A canvas double that models layout honestly: the CSS box drives
+ * clientWidth/getBoundingClientRect, and writing canvas.style.width moves the
+ * box the way a browser would. Without that, a renderer that pins the element
+ * to its first measured size - the bug that left the game in a 300x150 corner
+ * - reads back as correct. */
 function makeCanvas(props) {
-  const c = Object.assign({
-    width: 300, height: 150, style: {},
-    clientWidth: 1280, clientHeight: 720,
+  props = props || {};
+  const box = {
+    width: props.cssWidth != null ? props.cssWidth : 1280,
+    height: props.cssHeight != null ? props.cssHeight : 720
+  };
+  let pinnedW = null, pinnedH = null;
+
+  const c = {
+    width: 300, height: 150,
     addEventListener() {}, removeEventListener() {},
-    requestPointerLock() {},
-    getBoundingClientRect() { return { left: 0, top: 0, width: 1280, height: 720 }; }
-  }, props || {});
+    requestPointerLock() {}
+  };
+  for (const [key, value] of Object.entries(props)) {
+    if (key !== 'cssWidth' && key !== 'cssHeight') c[key] = value;
+  }
+
+  c.style = {};
+  Object.defineProperty(c.style, 'width', {
+    enumerable: true,
+    get() { return pinnedW; },
+    set(v) { pinnedW = v; box.width = parseFloat(v) || box.width; }
+  });
+  Object.defineProperty(c.style, 'height', {
+    enumerable: true,
+    get() { return pinnedH; },
+    set(v) { pinnedH = v; box.height = parseFloat(v) || box.height; }
+  });
+  Object.defineProperty(c, 'clientWidth', { enumerable: true, get: () => box.width });
+  Object.defineProperty(c, 'clientHeight', { enumerable: true, get: () => box.height });
+  c.getBoundingClientRect = () => ({ left: 0, top: 0, width: box.width, height: box.height });
+  /* The window changed size. A pinned element keeps its box; a CSS-sized one
+   * follows the viewport. */
+  c.resizeWindow = (w, h) => {
+    if (pinnedW == null) box.width = w;
+    if (pinnedH == null) box.height = h;
+  };
   c.getContext = function () { return (c._ctx = c._ctx || makeCtx(c)); };
   return c;
 }
@@ -178,7 +212,18 @@ function makeEnv() {
     setItem(k, v) { mem[k] = String(v); },
     removeItem(k) { delete mem[k]; }
   };
-  return { root: win, window: win, document: doc, elements, audio: AUDIO, raf, now, mem };
+  /* A real window resize moves the viewport and, with it, the box of an
+   * element that is sized against the viewport. Both have to move together
+   * or the test is not modelling a resize. */
+  win.resizeWindow = (w, h) => {
+    win.innerWidth = w;
+    win.innerHeight = h;
+    elements.stage.resizeWindow(w, h);
+  };
+  return {
+    root: win, window: win, document: doc, elements, audio: AUDIO, raf, now, mem,
+    resizeWindow: win.resizeWindow
+  };
 }
 
 async function bootGame(seed) {
@@ -303,23 +348,117 @@ describe('canvas pipeline', () => {
     }
   });
 
-  it('resizes with the window and keeps the aspect ratio', async () => {
+  it('fills the window and follows it when it changes size', async () => {
     const { game, env } = await bootGame();
     const canvas = env.elements.stage;
+    const r = game.renderer;
+
+    /* The whole point: the drawing buffer covers the window, not the 300x150
+     * intrinsic size a bare <canvas> would fall back to. */
     eq(canvas.width, 1280 * 2, 'device pixels at dpr 2');
-    canvas.clientWidth = 800;
-    canvas.clientHeight = 450;
+    eq(canvas.height, 720 * 2, 'device pixels at dpr 2');
+    eq(r.width, canvas.width, 'renderer agrees with the canvas');
+    eq(r.height, canvas.height, 'renderer agrees with the canvas');
+
+    /* The element is sized to the viewport, and the value is derived from the
+     * window. If it were ever read back off the element, the box would stick
+     * at this first value and the 1920 resize below would fail. */
+    eq(canvas.style.width, '1280px', 'element sized to the window');
+    eq(canvas.style.height, '720px', 'element sized to the window');
+
+    const aspect = canvas.width / canvas.height;
+    env.resizeWindow(1920, 1080);
+    game.resize();
+    eq(canvas.style.width, '1920px', 'the box follows the window, not its own last value');
+    ok(canvas.width > 2560, `grows with the window (${canvas.width})`);
+    ok(Math.abs(canvas.width / canvas.height - aspect) < 0.02, 'no squashing');
+    eq(r.width, canvas.width, 'projection uses the new size');
+
+    env.resizeWindow(800, 450);
     env.root.dispatch('resize');
-    eq(canvas.width, 1600);
-    eq(canvas.height, 900);
+    eq(canvas.width, 1600, 'shrinks with the window');
+    eq(canvas.height, 900, 'shrinks with the window');
     game.options.resolution = 0.5;
     game.resize();
     eq(canvas.width, 800, 'economy backing width');
     eq(canvas.height, 450, 'economy backing height');
-    eq(canvas.style.width, undefined, 'CSS controls the displayed width');
-    eq(canvas.style.height, undefined, 'CSS controls the displayed height');
+    eq(canvas.style.width, '800px', 'economy preserves the viewport width');
+    eq(canvas.style.height, '450px', 'economy preserves the viewport height');
     pump(game, env, 0.2);
     assertClean(canvas.getContext(), 'after resize');
+  });
+
+  it('fills the window even when the element reports a stamp of a box', async () => {
+    /* The reported bug. A canvas is a replaced element, so a stylesheet that
+     * states no width and height leaves it at the intrinsic 300x150 of its
+     * attributes. Measuring the element then builds a postage stamp in the
+     * top-left corner, so the window has to win. */
+    const env = makeEnv();
+    env.elements.stage = makeCanvas({ cssWidth: 300, cssHeight: 150 });
+    const BZ = await loadBZ(null, env);
+    const game = new BZ.Game({ canvas: env.elements.stage, seed: 20260 });
+    game.boot();
+
+    const stage = env.elements.stage;
+    eq(game.renderer.width, 1280 * 2, 'the window, not the 300px box');
+    eq(game.renderer.height, 720 * 2, 'the window, not the 150px box');
+    eq(stage.width, 2560, 'the canvas covers the viewport');
+    /* The buffer alone is not enough: a replaced element left at its intrinsic
+     * size would squash that buffer into the corner, so the box is fitted too. */
+    eq(stage.style.width, '1280px', 'the element is fitted to the window as well');
+    eq(stage.getBoundingClientRect().width, 1280, 'so the box is no longer a stamp');
+    pump(game, env, 0.1);
+    assertClean(stage.getContext(), 'after a stamp-sized box');
+  });
+
+  it('fit: element follows the element rather than the window', async () => {
+    /* The embedding path: the canvas lives somewhere other than the viewport,
+     * so its box is the only size that means anything. */
+    const env = makeEnv();
+    const BZ = await loadBZ(null, env);
+    const game = new BZ.Game({ canvas: env.elements.stage, seed: 20260, fit: 'element' });
+    game.boot();
+    eq(game.renderer.width, 1280 * 2, 'starts at the element size');
+
+    env.elements.stage.resizeWindow(640, 360); /* element shrinks, window does not */
+    game.resize();
+    eq(game.renderer.width, 640 * 2, 'follows the element');
+    eq(game.renderer.height, 360 * 2, 'follows the element');
+    eq(env.elements.stage.style.width, null, 'the embedder keeps the css box');
+  });
+
+  it('keeps the buffer matched to the viewport without a resize event', async () => {
+    /* Browser zoom, a docked devtools pane and a fullscreen toggle all change
+     * the viewport in ways that do not reliably fire `resize`. */
+    const { game, env } = await bootGame();
+    env.window.innerWidth = 1600;
+    env.window.innerHeight = 900;
+    pump(game, env, 0.6); /* no event dispatched: the frame loop must notice */
+    ok(game.renderer.width > 2560, `polled to ${game.renderer.width}px`);
+  });
+
+  it('ignores a corrupt saved resolution instead of building a 1x1 buffer', async () => {
+    const env = makeEnv();
+    env.mem['battlezone.options'] = JSON.stringify({ resolution: 0, drawDistance: 'far', persistence: 9 });
+    const BZ = await loadBZ(null, env);
+    const game = new BZ.Game({ canvas: env.elements.stage, seed: 20260 });
+    game.boot();
+    ok(game.renderer.width >= 1280, `buffer survived (${game.renderer.width})`);
+    ok(game.renderer.height >= 720, `buffer survived (${game.renderer.height})`);
+    eq(game.options.persistence, 2, 'clamped back into range');
+  });
+
+  it('caps the drawing buffer on a very large window', async () => {
+    const { game, env } = await bootGame();
+    const canvas = env.elements.stage;
+    env.resizeWindow(3840, 2160); /* 4K at dpr 2 would be 33 M pixels */
+    game.resize();
+    ok(canvas.width * canvas.height <= 4.3e6,
+      `buffer is bounded (${canvas.width}x${canvas.height})`);
+    ok(canvas.width >= 1280, `still sharp enough (${canvas.width})`);
+    ok(Math.abs(canvas.width / canvas.height - 16 / 9) < 0.02, 'aspect preserved');
+    pump(game, env, 0.1);
+    assertClean(canvas.getContext(), 'after a 4K resize');
   });
 
   it('renders every overlay screen without bad geometry', async () => {

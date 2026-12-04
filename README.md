@@ -134,6 +134,21 @@ pyramid are dropped before they ever reach the canvas — without that, a terrai
 cell off to the side gets clipped to the near plane and submitted as a path a
 million pixels wide.
 
+Sizing has one rule worth knowing if you move the canvas yourself: the window
+is the authority, and nothing reads the element's size back. A `<canvas>` is a
+replaced element, so `position: fixed; inset: 0` does not stretch it the way it
+stretches a div — left unstated it keeps the intrinsic 300x150 of its
+`width`/`height` attributes, and the browser squashes whatever buffer you put in
+it into that stamp in the top-left corner. So `#stage` states `width: 100%;
+height: 100%`, `Game.resize()` measures `innerWidth`/`innerHeight`, and from
+that fits both the element's CSS box and the drawing buffer. The original bug
+was reading `canvas.clientWidth` and writing the answer back into
+`canvas.style.width`: the element pinned itself to its first measurement and
+never grew again. A `ResizeObserver` plus a quarterly poll from the frame loop
+catch the viewport changes that fire no `resize` event — browser zoom, a
+docked devtools pane, a fullscreen toggle. `new Game({ fit: 'element' })`
+opts into measuring the element instead, for embedding the canvas in a page.
+
 ## Looking under the hood
 
 There is no display in the box this was built on, so `tools/preview.js` renders
@@ -146,11 +161,14 @@ to eyeball the projection, the terrain grid and the HUD layout:
 
 From the browser console, `window.game` is the live `Game` instance:
 `game.wave`, `game.score`, `game.player`, `game.entities.list`, and
-`game.renderer.stats` are all worth poking at.
+`game.renderer.stats` are all worth poking at. If the picture is ever the
+wrong shape, `game.debugSize()` prints every size in the chain — window,
+element box, drawing buffer, renderer — and `game.resize()` forces a re-fit.
+The same line is logged to the console once at startup.
 
 ## Tests
 
-138 tests, no framework, run with the Deno binary in `.tools/`:
+144 tests, no framework, run with the Deno binary in `.tools/`:
 
 ```
 .tools/deno run --allow-read --allow-run test/run-all.js
@@ -166,15 +184,21 @@ From the browser console, `window.game` is the live `Game` instance:
 - `test/dom-test.js` — the real browser path against a recording canvas and
   Web Audio stub: every drawn coordinate is checked for finiteness, stroke
   calls are counted, and keyboard and mouse events are dispatched through the
-  actual handlers.
+  actual handlers. The canvas double models layout honestly — writing
+  `canvas.style.width` moves the box, as in a browser — so the display sizing
+  is covered too: filling the window, following it in both directions,
+  surviving a stylesheet that never sized the element, and the buffer cap.
 
 ## Tuning
 
 The knobs worth turning are at the top of each module: `MAX_FORWARD`,
 `SHELL_MAX` and `FOV` in `player.js`; `SPECS` in `weapons.js`; `wavePlan()` and
 `difficulty()` in `entities.js`; `DRAW_DISTANCES` and `EXTRA_LIFE_EVERY` in
-`game.js`; `glowRadius` and `INTENSITY_STEPS` in `renderer.js`.
+`game.js`; `glowRadius`, `INTENSITY_STEPS` and `MAX_PIXELS` in `renderer.js`.
 
 If the frame rate is short, drop view distance to `NEAR` and resolution to
 `ECONOMY` in the options menu, or turn persistence off — it costs a full-screen
-composite every frame.
+composite every frame. `MAX_PIXELS` is the ceiling on the drawing buffer: past
+about four megapixels the buffer is scaled back to keep the bloom and
+persistence layers affordable, so a 4K window renders at a reduced internal
+resolution rather than at a crawl.

@@ -62,6 +62,10 @@
   function Game(opts) {
     opts = opts || {};
     this.canvas = opts.canvas || null;
+    /* 'window' (the default): the canvas is the stage and fills the viewport.
+     * 'element': measure the element, for embedding. See Game#measure. */
+    this.fit = opts.fit || 'window';
+    this._sizeTimer = 0;
     this.options = Object.assign({}, DEFAULT_OPTIONS);
     this.loadOptions();
 
@@ -145,10 +149,23 @@
       if (raw) {
         var saved = JSON.parse(raw);
         for (var k in DEFAULT_OPTIONS) {
-          if (saved[k] !== undefined) this.options[k] = saved[k];
+          if (saved[k] === undefined) continue;
+          var v = saved[k], d = DEFAULT_OPTIONS[k];
+          /* A stale entry from an older build, or a hand-edited one, must not
+           * hand the renderer a NaN size or a negative view distance. */
+          if (typeof d === 'number') {
+            if (typeof v !== 'number' || !isFinite(v)) continue;
+          } else if (typeof v !== typeof d) continue;
+          this.options[k] = v;
         }
       }
     } catch (err) { /* ignore corrupt settings */ }
+    /* Everything numeric is an index or a multiplier: keep it in range. */
+    var o = this.options;
+    o.difficulty = util.clamp(Math.round(o.difficulty), 0, 3);
+    o.persistence = util.clamp(Math.round(o.persistence), 0, 2);
+    o.drawDistance = util.clamp(Math.round(o.drawDistance), 0, 2);
+    o.resolution = util.clamp(o.resolution, 0.5, 1);
   };
 
   Game.prototype.saveOptions = function () {
@@ -191,9 +208,19 @@
     var self = this;
     if (root.addEventListener) {
       root.addEventListener('resize', function () { self.resize(); });
+      root.addEventListener('orientationchange', function () { self.resize(); });
       root.addEventListener('blur', function () {
         if (self.state === 'playing') self.setPaused(true);
       });
+    }
+    /* Fires on any change to the element's box, including ones the window
+     * resize event misses. Polled from the frame loop as a fallback. */
+    if (root.ResizeObserver && this.canvas) {
+      this._observer = new root.ResizeObserver(function () { self.resize(); });
+      this._observer.observe(this.canvas);
+    }
+    if (!this.renderer.headless && root.console && root.console.info) {
+      root.console.info('BATTLEZONE display: ' + this.debugSize());
     }
     this.enterTitle();
     return this;
@@ -208,11 +235,85 @@
     });
   };
 
+  /**
+   * The size the drawing buffer should cover, in CSS pixels.
+   *
+   * The window is the authority, not the element. A canvas is a replaced
+   * element, so if the stylesheet ever fails to state a width and height it
+   * falls back to the intrinsic 300x150 of its width/height attributes - and
+   * measuring that hands the game a postage stamp in the top-left corner.
+   * Reading the element back is doubly wrong once the script has written a
+   * style to it, because the last size measured feeds itself in as the next.
+   *
+   * `fit: 'element'` opts into measuring the element instead, for embedding
+   * the canvas somewhere other than the viewport.
+   */
+  Game.prototype.measure = function () {
+    if (this.fit !== 'element') {
+      var w = root.innerWidth, h = root.innerHeight;
+      if (w > 1 && h > 1) return { width: w, height: h };
+    }
+    var bw = 0, bh = 0;
+    if (this.canvas && this.canvas.getBoundingClientRect) {
+      var box = this.canvas.getBoundingClientRect();
+      bw = box.width; bh = box.height;
+    }
+    if (!(bw > 1) || !(bh > 1)) { bw = this.canvas && this.canvas.clientWidth; bh = this.canvas && this.canvas.clientHeight; }
+    if (!(bw > 1) || !(bh > 1)) { bw = root.innerWidth || 800; bh = root.innerHeight || 600; }
+    return { width: bw, height: bh };
+  };
+
   Game.prototype.resize = function () {
     if (!this.canvas) return;
-    var w = this.canvas.clientWidth || (root.innerWidth || 800);
-    var h = this.canvas.clientHeight || (root.innerHeight || 600);
-    this.renderer.resize(w, h, this.options.resolution);
+    var box = this.measure();
+    this._lastBox = box;
+    /* Fit the element's CSS box to the viewport before the renderer sizes the
+     * buffer. A canvas is a replaced element: with nothing stating its size it
+     * keeps the intrinsic 300x150 of its width/height attributes, and the
+     * browser then squashes a full-size buffer into that stamp in the corner.
+     * #stage states width/height 100% for the same reason, but the game should
+     * not depend on the stylesheet being the one that got loaded. The value
+     * comes from the window, never from the element, so it cannot feed itself
+     * back in as the next measurement. */
+    if (this.fit !== 'element' && this.canvas.style) {
+      var cw = box.width + 'px', ch = box.height + 'px';
+      /* Only write on change: this runs from a ResizeObserver, and rewriting
+       * the same value would keep asking the layout whether it changed. */
+      if (this.canvas.style.width !== cw) this.canvas.style.width = cw;
+      if (this.canvas.style.height !== ch) this.canvas.style.height = ch;
+    }
+    this.renderer.resize(box.width, box.height, this.options.resolution);
+    return box;
+  };
+
+  /* The resize event is not reliable on its own: browser zoom, a docked
+   * devtools pane, a fullscreen toggle or a mobile URL bar can all change the
+   * viewport without firing it. Called from the frame loop on a timer. */
+  Game.prototype.checkSize = function () {
+    var box = this.measure();
+    var last = this._lastBox;
+    if (last && Math.abs(box.width - last.width) <= 0.5 &&
+        Math.abs(box.height - last.height) <= 0.5) return null;
+    return this.resize();
+  };
+
+  /* A compact report of every size in the chain, for the console: the window,
+   * the element's box, the drawing buffer and the renderer's own idea of it.
+   * If the picture is the wrong shape, the disagreement is in here. */
+  Game.prototype.debugSize = function () {
+    var r = this.renderer;
+    var box = this.measure();
+    var el = this.canvas ? { w: this.canvas.width, h: this.canvas.height } : null;
+    var rect = this.canvas && this.canvas.getBoundingClientRect
+      ? this.canvas.getBoundingClientRect() : null;
+    return 'window ' + (root.innerWidth | 0) + 'x' + (root.innerHeight | 0) +
+      ' dpr ' + (root.devicePixelRatio || 1) +
+      ' | measured ' + Math.round(box.width) + 'x' + Math.round(box.height) +
+      ' | rect ' + (rect ? Math.round(rect.width) + 'x' + Math.round(rect.height) : 'n/a') +
+      ' | canvas ' + (el ? el.w + 'x' + el.h : 'none') +
+      ' | buffer ' + r.width + 'x' + r.height +
+      ' | fit ' + this.fit +
+      ' | resolution ' + this.options.resolution;
   };
 
   Game.prototype.start = function () {
@@ -1039,6 +1140,15 @@
       this.fps = this._fpsFrames / this._fpsAccum;
       this._fpsAccum = 0;
       this._fpsFrames = 0;
+    }
+
+    /* Keep the drawing buffer honest even when the viewport changes without
+     * firing a resize event. Reading the window costs nothing; the element
+     * path flushes layout, so it is throttled. */
+    this._sizeTimer -= dt;
+    if (this._sizeTimer <= 0) {
+      this._sizeTimer = 0.25;
+      this.checkSize();
     }
 
     this.accumulator += dt;
