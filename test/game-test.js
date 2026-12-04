@@ -727,8 +727,9 @@ describe('packaging', () => {
     /* A canvas is a replaced element, so `position: fixed; inset: 0` does not
      * stretch it the way it stretches a div: without a stated width and height
      * it keeps the intrinsic size of its attributes and sits in the top-left
-     * corner of the window. The renderer only sets the drawing buffer, so the
-     * CSS is the one thing that can make the game fill the screen. */
+     * corner of the window. Game.resize() now fits the box from the window as
+     * well, but the declarative size is what keeps the very first frame - the
+     * one before any script has run - the right shape. */
     ok(/width:\s*100%/.test(rule[0]), '#stage must state its css width');
     ok(/height:\s*100%/.test(rule[0]), '#stage must state its css height');
   });
